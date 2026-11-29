@@ -78,6 +78,12 @@ async def _run_voice_turn(
     if stt_result.is_empty:
         return {"empty": True}
 
+    # Auto-route clear desktop voice commands to Agent mode even if UI is in companion mode
+    if agent_mode == AgentMode.COMPANION:
+        from core.agent.router import DomainClassifier
+        if DomainClassifier().classify(stt_result.text):
+            agent_mode = AgentMode.AGENT
+
     response_text, next_conv_id, tool_used, tool_result = await chat_service.chat(
         message=stt_result.text,
         conversation_id=conversation_id,
@@ -307,11 +313,18 @@ async def voice_websocket(websocket: WebSocket) -> None:
             )
 
             # ── Step 2: Think (LLM/Agent)
+            # Auto-route clear desktop voice commands to Agent mode even if UI is in companion mode
+            effective_mode = agent_mode
+            if effective_mode == AgentMode.COMPANION:
+                from core.agent.router import DomainClassifier
+                if DomainClassifier().classify(result.text):
+                    effective_mode = AgentMode.AGENT
+
             try:
                 response_text, conversation_id, tool_used, tool_result = await chat_service.chat(
                     message=result.text,
                     conversation_id=conversation_id,
-                    mode=agent_mode,
+                    mode=effective_mode,
                     auto_approve=auto_approve,
                     voice_mode=True,
                 )

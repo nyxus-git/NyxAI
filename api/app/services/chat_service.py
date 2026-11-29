@@ -161,14 +161,20 @@ class ChatService:
             base_prompt += "\nReply concisely in 1-2 short natural spoken sentences unless asked for detail."
 
         # Explicit language constraint based on input detection to prevent cross-language hallucination
-        from core.brain.language import detect_response_language
-        input_lang = detect_response_language(query)
+        from core.brain.language import detect_conversation_language
+        input_lang = detect_conversation_language(query)
         if input_lang == "en":
             base_prompt += (
                 "\n\n## CURRENT LANGUAGE: ENGLISH\n"
                 "- The user is speaking English. You MUST reply ONLY in natural, warm, conversational English.\n"
                 "- Never include Hindi or Marathi words or parenthetical translations.\n"
                 "- Example: \"Hello! I'm doing great, thanks for asking! How's your day going?\""
+            )
+        elif input_lang == "hinglish":
+            base_prompt += (
+                "\n\n## CURRENT LANGUAGE: HINGLISH\n"
+                "- The user is speaking Hinglish (Hindi/Marathi mixed with English in Latin script).\n"
+                "- Reply in warm, natural Hinglish with feminine first-person verbs ('kar rahi hoon', 'bataati hoon')."
             )
         elif input_lang == "hi":
             base_prompt += (
@@ -230,7 +236,7 @@ class ChatService:
 
         llm_response = await self._llm.chat(
             messages_to_send,
-            max_tokens=220 if voice_mode else None,
+            max_tokens=120 if voice_mode else None,
         )
 
         from core.brain.language import detect_response_language, normalize_response_text

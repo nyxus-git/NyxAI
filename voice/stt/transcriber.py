@@ -129,7 +129,11 @@ class STTProvider(ABC):
 # Whisper Implementation
 
 
-DEFAULT_INDIC_PROMPT = "Hello! Hi Nyx. How can I help you today? नमस्ते, नमस्कार, कैसे हो आप? काय चाललंय?"
+DEFAULT_INDIC_PROMPT = (
+    "Hey Nyx, open Firefox, check battery, CPU usage, RAM, search web, play music. "
+    "नमस्ते, कैसे हो? बैटरी कितनी है? क्रोम खोलो। "
+    "नमस्कार, काय चाललंय? आत्ता किती वाजले? बॅटरी किती आहे?"
+)
 
 
 class WhisperTranscriber(STTProvider):
@@ -340,7 +344,8 @@ class WhisperTranscriber(STTProvider):
         def _run_model(use_vad: bool) -> tuple[list[TranscriptionSegment], list[str], Any]:
             kwargs: dict[str, Any] = {
                 "language": self._language,
-                "beam_size": 5,
+                "beam_size": 2,
+                "condition_on_previous_text": False,
                 "initial_prompt": self._initial_prompt,
                 "vad_filter": use_vad,
             }

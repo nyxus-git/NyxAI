@@ -129,8 +129,8 @@ class OllamaProvider(LLMProvider):
             "keep_alive": "30m",
             "options": {
                 "temperature": temperature,
-                # Larger context window — prevents silent history truncation at 2048 tokens
-                "num_ctx": 8192,
+                # 3072 ctx keeps 7B models 100% in 6GB VRAM (8192 spills ~9% to CPU and slows replies 3-5x)
+                "num_ctx": 3072,
                 # Penalize repetition to avoid looping / rambling responses
                 "repeat_penalty": 1.1,
                 # top_p nucleus sampling — more stable output quality
@@ -255,7 +255,7 @@ class OllamaProvider(LLMProvider):
             "keep_alive": "30m",
             "options": {
                 "temperature": temperature,
-                "num_ctx": 8192,
+                "num_ctx": 3072,
                 "repeat_penalty": 1.1,
                 "top_p": 0.9,
             },
@@ -335,6 +335,8 @@ class OllamaProvider(LLMProvider):
             LLMModelError: If the model is not available.
             LLMTimeoutError: If the request times out.
         """
+        # Use larger ctx only when many tool schemas are attached so chat stays 100% in 6GB VRAM
+        ctx_size = 8192 if len(tools) > 10 else 4096
         payload: dict = {
             "model": self._model,
             "messages": [msg.to_dict() for msg in messages],
@@ -343,7 +345,7 @@ class OllamaProvider(LLMProvider):
             "keep_alive": "30m",
             "options": {
                 "temperature": temperature,
-                "num_ctx": 8192,
+                "num_ctx": ctx_size,
                 "repeat_penalty": 1.1,
                 "top_p": 0.9,
             },

@@ -141,6 +141,34 @@ def is_devanagari(text: str) -> bool:
     return lang in ("hi", "mr")
 
 
+_HINGLISH_MARKERS: frozenset[str] = frozenset([
+    "hai", "hain", "hoon", "hun", "kya", "kaise", "kaisi", "karo", "kar", "karti", "karta",
+    "batao", "bata", "kitna", "kitni", "aaj", "kal", "yaar", "jaan", "mera", "meri", "mere",
+    "tum", "tumhara", "tumhari", "aap", "mujhe", "nahi", "haan", "accha", "achha", "theek",
+    "kholo", "chalao", "sunao", "lagao", "thak", "khana", "chai", "baat", "bahut",
+    "aahe", "kaay", "kasa", "kashi", "mala", "tula", "ughad", "ugad", "sang", "zala",
+])
+
+
+def detect_conversation_language(text: str) -> str:
+    """
+    Detect conversation language for LLM prompt conditioning.
+
+    Same as detect_response_language() for Devanagari/Indic scripts, but also
+    distinguishes Romanized Hinglish/Marathish ('hinglish') from pure English ('en')
+    so the LLM is not forced into English-only mode when the user writes Hinglish.
+    """
+    base = detect_response_language(text)
+    if base != "en":
+        return base
+
+    import re
+    words = set(re.findall(r"[a-zA-Z]+", text.lower()))
+    if len(words & _HINGLISH_MARKERS) >= 1 and any(w in words for w in ("hai", "hain", "hoon", "hun", "kya", "karo", "batao", "kitna", "kitni", "yaar", "jaan", "aahe", "ughad", "ugad", "kholo", "mujhe", "mera", "meri", "tum", "kaisi", "kaise", "nahi", "haan")):
+        return "hinglish"
+    return "en"
+
+
 def normalize_response_text(content: str, language: str | None = None) -> str:
     """
     Clean and normalize minor LLM generation artifacts for spoken Indic and English text:

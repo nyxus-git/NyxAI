@@ -5,7 +5,7 @@ Unit tests for Terminal execution, YouTube & Media controls,
 Communications Hub, and NyxSupervisor Multi-Agent orchestration.
 """
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from core.agent.schemas import ToolResult
@@ -64,7 +64,9 @@ class TestYouTubeAndMediaTools:
     """Tests for YouTube search & playback and media controls."""
 
     def test_play_youtube_url_generation(self) -> None:
-        result = play_youtube("lofi hip hop beats")
+        with patch("tools.youtube.youtube_tools.webbrowser.open", return_value=True) as mock_open:
+            result = play_youtube("lofi hip hop beats")
+        mock_open.assert_called_once()
         assert result.success is True
         assert result.data is not None
         assert "youtube.com/results?search_query=lofi+hip+hop+beats" in result.data["url"]
@@ -143,7 +145,8 @@ class TestNyxSupervisor:
         mock_llm.get_model_name.return_value = "qwen2.5:3b"
 
         supervisor = NyxSupervisor(llm_provider=mock_llm, tool_registry=registry)
-        response = await supervisor.run("play Interstellar soundtrack on youtube")
+        with patch("tools.youtube.youtube_tools.webbrowser.open", return_value=True):
+            response = await supervisor.run("play Interstellar soundtrack on youtube")
 
         assert response.tool_used == "play_youtube"
         assert "Opening YouTube for 'Interstellar soundtrack'" in response.content

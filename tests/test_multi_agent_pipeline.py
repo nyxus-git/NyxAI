@@ -9,7 +9,7 @@ End-to-End integration test suite for NyxAI Next-Level Multi-Agent Architecture:
   5. Sandboxed Shell execution & safety policies
 """
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from core.agent.router import DomainClassifier
@@ -89,7 +89,8 @@ async def test_supervisor_youtube_fastpath_integration():
     llm = make_mock_llm()
     supervisor = NyxSupervisor(llm_provider=llm, tool_registry=registry)
 
-    response = await supervisor.run("play synthwave chill radio on youtube")
+    with patch("tools.youtube.youtube_tools.webbrowser.open", return_value=True):
+        response = await supervisor.run("play synthwave chill radio on youtube")
     assert response.tool_used == "play_youtube"
     assert response.tool_result is not None
     assert "synthwave chill radio" in response.tool_result.get("query", "")

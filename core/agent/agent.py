@@ -147,13 +147,18 @@ class NyxAgent:
             system_content += "\n\n## Voice Mode Speed Rule\nReply concisely in 1-2 short, natural spoken sentences unless detailed explanation is requested."
 
         # Explicit language constraint based on input detection to prevent cross-language hallucination
-        from core.brain.language import detect_response_language
-        input_lang = detect_response_language(message)
+        from core.brain.language import detect_conversation_language
+        input_lang = detect_conversation_language(message)
         if input_lang == "en":
             system_content += (
                 "\n\n## CURRENT LANGUAGE: ENGLISH\n"
                 "- The user is speaking English. You MUST reply ONLY in natural, warm, conversational English.\n"
                 "- Never include Hindi or Marathi words or translations."
+            )
+        elif input_lang == "hinglish":
+            system_content += (
+                "\n\n## CURRENT LANGUAGE: HINGLISH\n"
+                "- The user is speaking Hinglish. Reply naturally in warm Hinglish with feminine verbs ('kar rahi hoon', 'check karti hoon')."
             )
         elif input_lang == "hi":
             system_content += (
@@ -226,8 +231,9 @@ class NyxAgent:
                 message_count=len(messages),
             )
 
-            # Call LLM with tools: on iteration 1 use domain-pruned tools; on iteration > 1 allow all tools
-            active_tools = initial_tools if iterations == 1 else self._tools_for_ollama
+            # Keep domain-pruned tools across iterations so all 41 tool schemas don't bloat context;
+            # only widen to full registry if an earlier tool failed to be found.
+            active_tools = initial_tools if initial_tools else []
             llm_response = await self._llm.chat_with_tools(
                 messages=messages,
                 tools=active_tools,
