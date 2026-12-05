@@ -41,15 +41,21 @@ install:
 
 # ─── Stop running NyxAI processes & free ports ────────────────────────────────
 stop:
-	@echo "Stopping any running NyxAI processes on ports 19420 & 19421..."
+	@echo "Stopping any running NyxAI services & processes on ports 19420 & 19421..."
+	@systemctl --user stop nyxai-voice nyxai-ui nyxai-core 2>/dev/null || true
+	@pkill -f "[d]esktop_app.py" 2>/dev/null || true
 	@fuser -k 19420/tcp 2>/dev/null || true
 	@fuser -k 19421/tcp 2>/dev/null || true
+	@sleep 1
 	@echo "All NyxAI processes stopped and ports freed."
 
 # ─── Start development server ──────────────────────────────────────────────────
 dev:
+	@systemctl --user stop nyxai-core 2>/dev/null || true
+	@pkill -f "[d]esktop_app.py" 2>/dev/null || true
 	@fuser -k 19420/tcp 2>/dev/null || true
-	.venv/bin/python -m uvicorn api.app.main:app --reload --host 127.0.0.1 --port 19420
+	@sleep 1
+	.venv/bin/python -m uvicorn api.app.main:app --reload --reload-dir api --reload-dir core --reload-dir tools --reload-dir safety --reload-dir voice --host 127.0.0.1 --port 19420
 
 # ─── Launch Dedicated Desktop App ──────────────────────────────────────────────
 app:

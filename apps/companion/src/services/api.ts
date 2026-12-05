@@ -4,6 +4,7 @@ import {
   ConversationDetail,
   ConversationSummary,
   HealthInfo,
+  JobsResponse,
   QuickActionResult,
   SystemTelemetry,
   VisemeFrame,
@@ -203,6 +204,35 @@ export async function postProactiveSweep(): Promise<{ status: string; audit: Rec
   }
   return await res.json();
 }
+
+export async function fetchJobs(): Promise<JobsResponse> {
+  const res = await fetch(`${API_BASE}/jobs`);
+  if (!res.ok) throw new Error('Failed to load jobs queue');
+  return (await res.json()) as JobsResponse;
+}
+
+export async function approveJob(jobId: string): Promise<JobsResponse> {
+  const res = await fetch(`${API_BASE}/jobs/${encodeURIComponent(jobId)}/approve`, {
+    method: 'POST',
+  });
+  if (!res.ok) throw new Error('Failed to approve job');
+  return (await res.json()) as JobsResponse;
+}
+
+export async function skipJob(jobId: string): Promise<JobsResponse> {
+  const res = await fetch(`${API_BASE}/jobs/${encodeURIComponent(jobId)}/skip`, {
+    method: 'POST',
+  });
+  if (!res.ok) throw new Error('Failed to skip job');
+  return (await res.json()) as JobsResponse;
+}
+
+export async function scanJobs(): Promise<JobsResponse> {
+  const res = await fetch(`${API_BASE}/jobs/scan`, { method: 'POST' });
+  if (!res.ok) throw new Error('Failed to scan jobs');
+  return (await res.json()) as JobsResponse;
+}
+
 
 
 

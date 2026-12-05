@@ -136,4 +136,46 @@ export interface QuickActionResult {
   data: Record<string, unknown>;
 }
 
+export type StitchTab =
+  | 'companion'
+  | 'hud'
+  | 'jobs'
+  | 'memory'
+  | 'system'
+  | 'settings';
+
+export interface JobItem {
+  id: string;
+  title: string;
+  company: string;
+  location: string;
+  salary: string;
+  match_score: number;
+  resume: string;
+  cover_note: string;
+  status: 'pending_approval' | 'applied' | 'skipped' | string;
+  applied_at?: string | null;
+  tags: string[];
+}
+
+export interface JobStats {
+  matched_today: number;
+  waiting_approval: number;
+  submitted_week: number;
+}
+
+export interface JobsResponse {
+  stats: JobStats;
+  jobs: JobItem[];
+}
+
+export interface AgentLogEntry {
+  id: string;
+  timestamp: string;
+  agent: 'PLANNER' | 'ARCH' | 'JOBS' | 'MEMORY' | 'VOICE' | 'SYSTEM';
+  colorClass: string;
+  message: string;
+}
+
+
 

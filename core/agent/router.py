@@ -28,11 +28,10 @@ logger = get_logger(__name__)
 
 # Conversational & chitchat cues (no tools needed)
 _CHITCHAT_PATTERNS: list[re.Pattern] = [
-    re.compile(r"^(hi|hello|hey|namaste|heya|yo|good (morning|afternoon|evening|night))\b", re.IGNORECASE),
+    re.compile(r"^(hi|hello|hey|heya|yo|good (morning|afternoon|evening|night))\b", re.IGNORECASE),
     re.compile(r"^(how are you|who are you|what is your name|tell me about yourself|what can you do)\b", re.IGNORECASE),
     re.compile(r"^(thank you|thanks|bye|goodbye|see you|take care)\b", re.IGNORECASE),
-    re.compile(r"^(tell me a joke|write a poem|say something in hindi|say something in marathi)\b", re.IGNORECASE),
-    re.compile(r"(कैसी हो|कैसे हो|तुम कौन हो|कशी आहेस|तू कोण आहेस|धन्यवाद|शुक्रिया)", re.IGNORECASE),
+    re.compile(r"^(tell me a joke|write a poem)\b", re.IGNORECASE),
 ]
 
 # System Metrics & Diagnostics
@@ -41,28 +40,27 @@ _SYSTEM_PATTERNS: list[re.Pattern] = [
     re.compile(r"\b(cpu|processor|core utilization|cpu usage|cpu percent)\b", re.IGNORECASE),
     re.compile(r"\b(ram|memory usage|free memory|ram usage|how much ram)\b", re.IGNORECASE),
     re.compile(r"\b(gpu|vram|graphics card|nvidia|temperature|temp|gpu status)\b", re.IGNORECASE),
-    re.compile(r"\b(what time|current time|what is the time|clock|what day|what date|today's date|samay|waqt|kitne baje|time kya)\b", re.IGNORECASE),
+    re.compile(r"\b(what time|current time|what is the time|clock|what day|what date|today's date)\b", re.IGNORECASE),
     re.compile(r"\b(system info|os version|kernel|uptime|hardware specs|device info)\b", re.IGNORECASE),
-    re.compile(r"(बैटरी|समय|तारीख|कितने बजे|सिस्टम|सीपीयू|रैम|जीपीयू|वेळ|बॅटरी)", re.IGNORECASE),
 ]
 
-# Application Launching
+# Application Launching (strictly require explicit launch/open verb + app name)
+_KNOWN_APPS_RE = (
+    r"(firefox|chrome|google-chrome|chromium|code|vscode|vs code|terminal|konsole|kitty|alacritty|"
+    r"vlc|mpv|spotify|discord|telegram|calculator|dolphin|nautilus|obsidian|browser|settings)"
+)
 _APPLICATION_PATTERNS: list[re.Pattern] = [
-    re.compile(r"\b(open|launch|start|run|switch to)\s+([a-zA-Z0-9_\-\s]+)", re.IGNORECASE),
-    re.compile(r"\b(firefox|chrome|code|vscode|terminal|konsole|kitty|alacritty|vlc|mpv|spotify|discord|telegram|calculator|dolphin|nautilus|obsidian)\b", re.IGNORECASE),
-    re.compile(r"\b(kholo|chalao|shuru karo|band karo)\b", re.IGNORECASE),
-    re.compile(r"(खोलो|चलाओ|उघड|सुरू कर)", re.IGNORECASE),
+    re.compile(rf"\b(open|launch|start|switch to)\s+(the\s+)?{_KNOWN_APPS_RE}\b", re.IGNORECASE),
 ]
 
 # Web & Browser
 _BROWSER_PATTERNS: list[re.Pattern] = [
-    re.compile(r"\b(search|google|duckduckgo|look up|find online|search web|search the internet|dhundo|khojo)\b", re.IGNORECASE),
+    re.compile(r"\b(search|google|duckduckgo|look up|find online|search web|search the internet)\b", re.IGNORECASE),
     re.compile(r"\b(open url|open link|open website|go to https?://|browse)\b", re.IGNORECASE),
     re.compile(r"\b(read webpage|read page|read article|summarize website|extract from url|scrape)\b", re.IGNORECASE),
     re.compile(r"\b(research|deep search|knowledge lookup|search knowledge)\b", re.IGNORECASE),
     re.compile(r"\b(summarize\s+(page|webpage|article|site|url))\b", re.IGNORECASE),
     re.compile(r"https?://[^\s]+", re.IGNORECASE),
-    re.compile(r"(खोजो|सर्च करो|वेबसाइट|शोध)", re.IGNORECASE),
 ]
 
 # File System
@@ -238,13 +236,13 @@ class DomainClassifier:
             if "plan" in last_msg.lower():
                 domains.add("planning")
 
-        # Fallback heuristic: only expose core tools when the user clearly asks to
-        # inspect/fetch local state (and not for general knowledge questions).
+        # Fallback heuristic: only expose read-only system/task inspection tools when
+        # the user clearly asks about local state, never applications.
         if not domains:
             lowered = clean_msg.lower()
-            action_prefixes = ("check my", "get my", "show my", "tell me my", "look at", "what is on")
+            action_prefixes = ("check my system", "get my system", "show my tasks", "what is on my screen")
             if any(lowered.startswith(v) for v in action_prefixes):
-                domains.update(["system", "applications", "tasks"])
+                domains.update(["system", "tasks"])
 
         domain_list = sorted(list(domains))
         logger.debug(

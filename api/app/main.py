@@ -28,6 +28,7 @@ from fastapi.staticfiles import StaticFiles
 from api.app.config import get_settings
 from api.app.routers import avatar as avatar_router
 from api.app.routers import chat, health
+from api.app.routers import jobs as jobs_router
 from api.app.routers import memory as memory_router
 from api.app.routers import system as system_router
 from api.app.routers import voice as voice_router
@@ -294,6 +295,7 @@ def create_app() -> FastAPI:
     app.include_router(memory_router.router)
     app.include_router(avatar_router.router)
     app.include_router(system_router.router)
+    app.include_router(jobs_router.router)
 
     # Serve uploaded/custom avatar assets
     avatar_assets_dir = ensure_avatar_assets_dir()

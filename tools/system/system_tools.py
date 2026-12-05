@@ -354,12 +354,19 @@ def get_gpu_status() -> ToolResult:
                 error=f"Unexpected nvidia-smi output: {result.stdout.strip()[:100]}",
             )
 
+        def _safe_int(val: str) -> int:
+            try:
+                return int(round(float(val)))
+            except (ValueError, TypeError):
+                return 0
+
         data = {
             "name": parts[0],
-            "temperature_c": int(parts[1]),
-            "memory_used_mb": int(parts[2]),
-            "memory_total_mb": int(parts[3]),
-            "gpu_utilization_percent": int(parts[4]),
+            "temperature_c": _safe_int(parts[1]),
+            "memory_used_mb": _safe_int(parts[2]),
+            "memory_total_mb": _safe_int(parts[3]),
+            "gpu_utilization_percent": _safe_int(parts[4]),
+            "available": True,
         }
 
         display = (

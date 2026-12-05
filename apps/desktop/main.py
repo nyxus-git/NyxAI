@@ -324,13 +324,20 @@ async def run_hands_free_listener_task(
     buffers speech with VAD, sends audio to backend, speaks response,
     prints to console like JARVIS, and posts desktop notifications.
     """
+    from api.app.config import get_settings
     from voice.wakeword.listener import HandsFreeVoiceListener
     from voice.tts.speaker import NyxTTSSpeaker
     from voice.stt.transcriber import WhisperTranscriber
 
+    settings = get_settings()
     listener = HandsFreeVoiceListener(wake_words=["hey_jarvis", "hey_nyx"], sample_rate=16000)
     speaker = NyxTTSSpeaker(prefer_mithi_for_english=False, use_edge_neural=True)
-    transcriber = WhisperTranscriber(model="small")
+    transcriber = WhisperTranscriber(
+        model=settings.whisper_model,
+        device=settings.whisper_device,
+        compute_type=settings.whisper_compute_type,
+        language=settings.whisper_language,
+    )
     loop = asyncio.get_running_loop()
 
     logger.info("hands_free_listener_started", message="Listening for 'Hey Nyx' or 'Hey Jarvis'...")
@@ -339,8 +346,8 @@ async def run_hands_free_listener_task(
 
     while not stop_event.is_set():
         try:
-            # Run blocking listen in worker thread so async loop continues
-            wav_bytes = await loop.run_in_executor(None, listener.listen_turn)
+            # Run blocking listen in worker thread with longer timeout to avoid 2s mic churn
+            wav_bytes = await loop.run_in_executor(None, lambda: listener.listen_turn(timeout_seconds=30.0))
             if not wav_bytes or stop_event.is_set():
                 continue
 

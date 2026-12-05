@@ -247,7 +247,7 @@ async def voice_websocket(websocket: WebSocket) -> None:
 
             mode_str = message.get("mode", "companion")
             agent_mode = AgentMode(mode_str) if mode_str in ("companion", "agent") else AgentMode.COMPANION
-            auto_approve = bool(message.get("auto_approve", True))
+            auto_approve = bool(message.get("auto_approve", False))
 
             # Use provided conversation_id or maintain across turns
             msg_conv_id = message.get("conversation_id")
@@ -340,7 +340,26 @@ async def voice_websocket(websocket: WebSocket) -> None:
                 await _send(websocket, VoiceIdleMessage().model_dump())
                 continue
 
-            # ── Step 3: Synthesize response audio & lip-sync visemes
+            emotion = detect_response_emotion(
+                response_text,
+                tool_used=tool_used,
+                tool_result=tool_result,
+            )
+
+            # ── Step 3a: Push text & emotion immediately before TTS synthesis so UI updates instantly
+            await _send(
+                websocket,
+                {
+                    "type": "assistant_text",
+                    "text": response_text,
+                    "emotion": emotion,
+                    "tool_used": tool_used,
+                    "tool_result": tool_result,
+                    "conversation_id": str(conversation_id) if conversation_id else None,
+                },
+            )
+
+            # ── Step 3b: Synthesize response audio & lip-sync visemes (bounded timeout so TTS never hangs turn)
             audio_out_b64 = ""
             visemes: list[dict[str, Any]] = []
             voice_override = message.get("voice")
@@ -348,23 +367,23 @@ async def voice_websocket(websocket: WebSocket) -> None:
                 if tts_speaker is None:
                     raise RuntimeError("TTS speaker not initialized. Check server startup.")
 
-                audio_out_b64, visemes = await synthesize_speech_with_visemes(
-                    tts_speaker=tts_speaker,
-                    text=response_text,
-                    voice=voice_override,
+                audio_out_b64, visemes = await asyncio.wait_for(
+                    synthesize_speech_with_visemes(
+                        tts_speaker=tts_speaker,
+                        text=response_text,
+                        voice=voice_override,
+                    ),
+                    timeout=8.0,
                 )
                 audio_out_b64 = audio_out_b64 or ""
 
+            except asyncio.TimeoutError:
+                logger.warning("voice_ws_tts_timeout", client_id=client_id)
+                audio_out_b64 = ""
             except Exception as e:
                 logger.error("voice_ws_tts_error", client_id=client_id, error=str(e))
                 # Send response text even if TTS fails — graceful degradation
                 audio_out_b64 = ""
-
-            emotion = detect_response_emotion(
-                response_text,
-                tool_used=tool_used,
-                tool_result=tool_result,
-            )
 
             # ── Step 4: Send response (client handles speaking -> idle on audio end)
             await _send(

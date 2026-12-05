@@ -16,9 +16,11 @@ router thin and focused only on HTTP concerns (request parsing,
 response formatting, error handling).
 """
 
+import json
 import uuid
 
 from fastapi import APIRouter, HTTPException, Request, status
+from fastapi.responses import StreamingResponse
 
 from api.app.schemas.chat import (
     AgentConfirmRequest,
@@ -170,6 +172,113 @@ async def chat(request: Request, body: ChatRequest) -> ChatResponse:
         visemes=[VisemeFrameSchema(**frame) for frame in visemes_raw],
         emotion=emotion,
     )
+
+
+@router.post("/chat/stream", summary="Stream a chat response as NDJSON")
+async def chat_stream(request: Request, body: ChatRequest) -> StreamingResponse:
+    """
+    Stream tokens immediately for conversational queries, or return instant
+    fast-path / tool results as a single NDJSON completion event.
+    """
+    chat_service = request.app.state.chat_service
+    llm_provider = request.app.state.llm_provider
+    memory_service = chat_service._memory
+
+    async def event_generator():
+        try:
+            from core.agent.router import DomainClassifier
+            from core.brain.llm import Message, MessageRole
+
+            conv_uuid = body.conversation_id or uuid.uuid4()
+            conv_key = str(conv_uuid)
+            await memory_service.short_term.ensure_conversation(
+                conversation_id=conv_key,
+                mode=body.mode,
+            )
+
+            clean = body.message.strip().lower()
+            is_fastpath = clean in {
+                "hi", "hey", "hello", "hi nyx", "hey nyx", "hello nyx", "wake up nyx", "nyx",
+            } or any(
+                k in clean
+                for k in (
+                    "system health", "full system health", "telemetry check", "cpu and ram",
+                    "battery and cpu", "check my battery", "what's my battery", "what is my battery",
+                    "arch update", "arch linux update", "pacman -qu", "checkupdates",
+                    "scan job", "job board", "jobs queue", "pending jobs", "job matches",
+                    "activate all tasks", "activate tasks", "morning routine", "daily briefing",
+                    "daily digest", "morning briefing", "system briefing", "brief me", "run all tasks",
+                    "youtube",
+                )
+            )
+
+            agent_mode = AgentMode(body.mode)
+            detected_domains = DomainClassifier().classify(body.message) if agent_mode == AgentMode.AGENT else []
+
+            # If fast-path OR tool-calling domain is detected, run Supervisor/Agent directly
+            if is_fastpath or detected_domains:
+                response_text, resolved_conv_id, tool_used, tool_result = await chat_service.chat(
+                    message=body.message,
+                    conversation_id=conv_uuid,
+                    mode=agent_mode,
+                    auto_approve=body.auto_approve,
+                    voice_mode=body.voice_mode,
+                )
+                emotion = detect_response_emotion(
+                    response_text, tool_used=tool_used, tool_result=tool_result
+                )
+                payload = {
+                    "type": "done",
+                    "response": response_text,
+                    "conversation_id": str(resolved_conv_id),
+                    "tool_used": tool_used,
+                    "tool_result": tool_result,
+                    "emotion": emotion,
+                }
+                yield json.dumps(payload) + "\n"
+                return
+
+            # Pure conversational query -> true token-by-token streaming!
+            history = await memory_service.short_term.get_history(conv_key)
+            history = history[-8:]
+            system_msg = await chat_service._build_system_message(
+                query=body.message, voice_mode=body.voice_mode
+            )
+            user_msg = Message(role=MessageRole.USER, content=body.message)
+            full_tokens: list[str] = []
+
+            async for chunk in llm_provider.stream_chat([system_msg] + history + [user_msg]):
+                if chunk:
+                    full_tokens.append(chunk)
+                    yield json.dumps({"type": "token", "token": chunk}) + "\n"
+
+            full_text = "".join(full_tokens).strip()
+            from core.brain.language import detect_response_language, normalize_response_text
+            full_text = normalize_response_text(full_text, detect_response_language(full_text))
+
+            await memory_service.short_term.save_message(
+                conversation_id=conv_key, role=MessageRole.USER, content=body.message
+            )
+            await memory_service.short_term.save_message(
+                conversation_id=conv_key, role=MessageRole.ASSISTANT, content=full_text
+            )
+
+            emotion = detect_response_emotion(full_text)
+            yield json.dumps(
+                {
+                    "type": "done",
+                    "response": full_text,
+                    "conversation_id": conv_key,
+                    "tool_used": None,
+                    "tool_result": None,
+                    "emotion": emotion,
+                }
+            ) + "\n"
+        except Exception as exc:
+            logger.warning("chat_stream_error", error=str(exc))
+            yield json.dumps({"type": "error", "message": str(exc)}) + "\n"
+
+    return StreamingResponse(event_generator(), media_type="application/x-ndjson")
 
 
 @router.post(

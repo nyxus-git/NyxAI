@@ -155,16 +155,18 @@ export const PhotoAvatarCanvas: React.FC<PhotoAvatarCanvasProps> = ({
     const render = (now: number) => {
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const rect = canvas.getBoundingClientRect();
-      const size = Math.max(240, Math.round(Math.min(rect.width || 360, rect.height || 360)));
+      const w = Math.max(260, Math.round(rect.width || 440));
+      const h = Math.max(320, Math.round(rect.height || 520));
+      const size = Math.min(w, h);
 
-      if (canvas.width !== size * dpr || canvas.height !== size * dpr) {
-        canvas.width = size * dpr;
-        canvas.height = size * dpr;
+      if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
+        canvas.width = w * dpr;
+        canvas.height = h * dpr;
       }
 
       ctx.save();
       ctx.scale(dpr, dpr);
-      ctx.clearRect(0, 0, size, size);
+      ctx.clearRect(0, 0, w, h);
 
       const img = imgRef.current;
       if (!img) {
@@ -218,40 +220,26 @@ export const PhotoAvatarCanvas: React.FC<PhotoAvatarCanvasProps> = ({
         (st === 'speaking' ? energy * 0.015 : 0) +
         (st === 'listening' ? 0.015 : 0);
 
-      const cx = size / 2;
-      const cy = size / 2;
-      const radius = size * 0.44;
-
-      // Ambient glow ring behind portrait
+      const cx = w / 2;
+      const cy = h / 2;
       const glowColor = STATE_GLOW[st] ?? STATE_GLOW.idle;
-      ctx.save();
-      ctx.beginPath();
-      ctx.arc(cx, cy, radius + 4 + energy * 10, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(10, 15, 28, 0.9)';
-      ctx.shadowColor = glowColor;
-      ctx.shadowBlur = 24 + energy * 24;
-      ctx.fill();
-      ctx.restore();
 
-      // Circular portrait clip
+      // Full-bleed rounded stage clip (makes portrait big and fills card cleanly)
       ctx.save();
       ctx.beginPath();
-      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+      ctx.roundRect(0, 0, w, h, 16);
       ctx.clip();
 
-      // Cover-fit image geometry
-      const imgAspect = img.naturalWidth / Math.max(img.naturalHeight, 1);
-      let drawW = size;
-      let drawH = size;
-      if (imgAspect > 1) {
-        drawH = size;
-        drawW = size * imgAspect;
-      } else {
-        drawW = size;
-        drawH = size / imgAspect;
-      }
-      const imgX = (size - drawW) / 2;
-      const imgY = (size - drawH) / 2;
+      // Cover-fit image geometry inside full (w, h) container
+      const coverScale = Math.max(
+        w / Math.max(img.naturalWidth, 1),
+        h / Math.max(img.naturalHeight, 1)
+      );
+      const drawW = img.naturalWidth * coverScale;
+      const drawH = img.naturalHeight * coverScale;
+      const imgX = (w - drawW) / 2;
+      // Bias slightly upward if image is taller than card so head/face stay centered
+      const imgY = Math.min(0, (h - drawH) * 0.28);
 
       // Apply organic head & breathing transform
       ctx.translate(cx + swayX, cy + breathY + smoothPtrY * 2.5);
@@ -423,8 +411,12 @@ export const PhotoAvatarCanvas: React.FC<PhotoAvatarCanvasProps> = ({
           ctx.clip();
 
           const lidH = ery * 2.1 * blinkAmt;
-          ctx.fillStyle = lidColor;
-          ctx.globalAlpha = Math.min(0.95, 0.35 + blinkAmt * 0.65);
+          const lidGrad = ctx.createLinearGradient(ex, ey - ery, ex, ey - ery + lidH);
+          lidGrad.addColorStop(0, lidColor);
+          lidGrad.addColorStop(0.75, lidColor);
+          lidGrad.addColorStop(1, 'rgba(20, 14, 18, 0.72)');
+          ctx.fillStyle = lidGrad;
+          ctx.globalAlpha = Math.min(0.92, 0.35 + blinkAmt * 0.57);
           ctx.fillRect(ex - erx - 2, ey - ery - 2, erx * 2 + 4, lidH);
 
           // Delicate lash line at bottom of descending eyelid
@@ -442,20 +434,20 @@ export const PhotoAvatarCanvas: React.FC<PhotoAvatarCanvasProps> = ({
         drawEyelid(lm.right_eye, colors.rightLid);
       }
 
-      // Subtle studio vignette inside portrait frame
-      const vignette = ctx.createRadialGradient(cx, cy, radius * 0.68, cx, cy, radius);
+      // Subtle studio vignette inside full portrait frame
+      const vignette = ctx.createRadialGradient(cx, cy * 0.85, size * 0.35, cx, cy, Math.max(w, h) * 0.72);
       vignette.addColorStop(0, 'rgba(0,0,0,0)');
-      vignette.addColorStop(1, 'rgba(6, 10, 20, 0.42)');
+      vignette.addColorStop(1, 'rgba(6, 10, 20, 0.45)');
       ctx.fillStyle = vignette;
-      ctx.fillRect(0, 0, size, size);
+      ctx.fillRect(0, 0, w, h);
 
       ctx.restore();
 
-      // Outer crisp holographic rim stroke
+      // Crisp holographic border glow matching active avatar state
       ctx.save();
       ctx.beginPath();
-      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-      ctx.lineWidth = 2 + energy * 2.5;
+      ctx.roundRect(1, 1, w - 2, h - 2, 15);
+      ctx.lineWidth = st === 'idle' ? 1.5 : 2.5 + energy * 2.5;
       ctx.strokeStyle = glowColor;
       ctx.stroke();
       ctx.restore();

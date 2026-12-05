@@ -164,7 +164,7 @@ class WakeWordDetector:
         """
         import sounddevice as sd
 
-        logger.info("wake_word_listening_started", target_words=self.wake_words)
+        logger.debug("wake_word_listening_started", target_words=self.wake_words)
         detected_word: list[str] = []
         speech_chunks: list[np.ndarray] = []
         start_time = time.time()

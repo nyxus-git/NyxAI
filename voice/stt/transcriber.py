@@ -129,10 +129,22 @@ class STTProvider(ABC):
 # Whisper Implementation
 
 
-DEFAULT_INDIC_PROMPT = (
-    "Hey Nyx, open Firefox, check battery, CPU usage, RAM, search web, play music. "
-    "नमस्ते, कैसे हो? बैटरी कितनी है? क्रोम खोलो। "
-    "नमस्कार, काय चाललंय? आत्ता किती वाजले? बॅटरी किती आहे?"
+DEFAULT_ENGLISH_PROMPT = (
+    "Hey Nyx, open Firefox, check battery, CPU usage, RAM, search the web, play music."
+)
+
+_HALLUCINATION_PHRASES = (
+    "thank you for watching",
+    "thanks for watching",
+    "see you in the next video",
+    "see you next time",
+    "please subscribe",
+    "like and subscribe",
+    "i'm going to show you",
+    "let's see what happens",
+    "subtitles by",
+    "amara.org",
+    "alone.",
 )
 
 
@@ -156,14 +168,14 @@ class WhisperTranscriber(STTProvider):
         model: str = "small",
         device: str = "cuda",
         compute_type: str = "float16",
-        language: str = "auto",
+        language: str = "en",
         initial_prompt: str | None = None,
     ) -> None:
         self._model_name = model
         self._device = device
         self._compute_type = compute_type
-        self._language = language if language != "auto" else None
-        self._initial_prompt = initial_prompt if initial_prompt is not None else DEFAULT_INDIC_PROMPT
+        self._language = "en" if language in ("auto", "", None) else language
+        self._initial_prompt = initial_prompt if initial_prompt is not None else DEFAULT_ENGLISH_PROMPT
         self._model: Any = None  # Lazy-loaded on first call
 
         logger.info(
@@ -360,6 +372,8 @@ class WhisperTranscriber(STTProvider):
             segs: list[TranscriptionSegment] = []
             parts: list[str] = []
             for seg in segs_iter:
+                if getattr(seg, "no_speech_prob", 0.0) > 0.75:
+                    continue
                 text_seg = seg.text.strip()
                 segs.append(TranscriptionSegment(start=seg.start, end=seg.end, text=text_seg))
                 if text_seg:
@@ -368,7 +382,7 @@ class WhisperTranscriber(STTProvider):
 
         try:
             segments, full_text_parts, info = _run_model(use_vad=True)
-            if not full_text_parts and audio_rms > 0.006 and duration >= 0.25:
+            if not full_text_parts and audio_rms > 0.012 and duration >= 0.35:
                 logger.info("whisper_vad_empty_retrying_without_vad", rms=round(audio_rms, 4), duration_s=round(duration, 2))
                 segments, full_text_parts, info = _run_model(use_vad=False)
 
@@ -394,6 +408,12 @@ class WhisperTranscriber(STTProvider):
                 raise
 
         full_text = " ".join(full_text_parts).strip()
+        if full_text:
+            lower_text = full_text.lower()
+            if any(phrase in lower_text for phrase in _HALLUCINATION_PHRASES) and audio_rms < 0.04:
+                logger.info("whisper_filtered_silence_hallucination", text=lower_text[:60], rms=round(audio_rms, 4))
+                full_text = ""
+                segments = []
 
         # Sanitize language detection using the transcribed text content
         final_language = info.language
@@ -458,6 +478,12 @@ class WhisperTranscriber(STTProvider):
             full_text_parts.append(seg.text.strip())
 
         full_text = " ".join(full_text_parts).strip()
+        if full_text:
+            lower_text = full_text.lower()
+            if any(phrase in lower_text for phrase in _HALLUCINATION_PHRASES) and audio_rms < 0.04:
+                logger.info("whisper_filtered_silence_hallucination", text=lower_text[:60], rms=round(audio_rms, 4))
+                full_text = ""
+                segments = []
 
         logger.info(
             "whisper_file_transcription_complete",

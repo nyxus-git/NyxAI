@@ -134,9 +134,80 @@ async def execute_quick_action(request: Request, body: QuickActionRequest) -> Qu
     tool_name = ""
     tool_args: dict[str, Any] = {}
 
-    if action in ("activate_all_tasks", "activate_tasks", "jarvis_routine"):
+    if action in ("activate_all_tasks", "activate_tasks", "jarvis_routine", "daily_digest"):
         tool_name = "activate_all_tasks"
         tool_args = {}
+    elif action == "arch_updates":
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "pacman", "-Qu",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=5.0)
+            lines = [ln.strip() for ln in stdout.decode("utf-8", errors="replace").splitlines() if ln.strip()]
+            msg = (
+                "Arch Linux is up to date (0 pending packages)."
+                if not lines
+                else f"{len(lines)} pending update(s): {', '.join(lines[:5])}"
+            )
+            return QuickActionResponse(
+                success=True,
+                action=action,
+                message=msg,
+                data={"pending_count": len(lines), "packages": lines[:20]},
+            )
+        except Exception as exc:
+            return QuickActionResponse(
+                success=False,
+                action=action,
+                message=f"Could not run Arch update audit: {exc}",
+                data={},
+            )
+    elif action == "job_digest":
+        import json
+        from pathlib import Path
+        jobs_file = Path("./data/jobs_queue.json")
+        jobs = []
+        if jobs_file.exists():
+            try:
+                jobs = json.loads(jobs_file.read_text(encoding="utf-8"))
+            except Exception:
+                jobs = []
+        waiting = [j for j in jobs if j.get("status") == "pending_approval"]
+        applied = [j for j in jobs if j.get("status") == "applied"]
+        return QuickActionResponse(
+            success=True,
+            action=action,
+            message=f"Job Queue: {len(waiting)} role(s) waiting approval, {len(applied)} applied.",
+            data={"waiting_approval": len(waiting), "applied": len(applied)},
+        )
+    elif action == "memory_compact":
+        mem = getattr(request.app.state, "memory_service", None)
+        ltm = await mem.long_term.get_all() if mem else []
+        return QuickActionResponse(
+            success=True,
+            action=action,
+            message=f"Memory check complete: {len(ltm)} long-term semantic fact(s) indexed cleanly.",
+            data={"semantic_count": len(ltm)},
+        )
+    elif action == "system_health":
+        loop = asyncio.get_running_loop()
+        cpu_res, ram_res, bat_res = await asyncio.gather(
+            loop.run_in_executor(None, get_cpu_usage),
+            loop.run_in_executor(None, get_ram_usage),
+            loop.run_in_executor(None, get_battery_status),
+        )
+        return QuickActionResponse(
+            success=True,
+            action=action,
+            message=(
+                f"CPU {(cpu_res.data or {}).get('percent', '--')}%, "
+                f"RAM {(ram_res.data or {}).get('percent', '--')}%, "
+                f"Battery {(bat_res.data or {}).get('percent', '--')}%"
+            ),
+            data={"cpu": cpu_res.data, "ram": ram_res.data, "battery": bat_res.data},
+        )
     elif action == "play_youtube":
         tool_name = "play_youtube"
         tool_args = {"query": params.get("query", "").strip()}

@@ -104,6 +104,7 @@ export function useVoiceWebSocket({
   const isRecordingRef = useRef<boolean>(false);
   const voiceSessionRef = useRef<boolean>(false);
   const micLevelRef = useRef<number>(0);
+  const voicePreviewIdRef = useRef<string | null>(null);
 
   const conversationIdRef = useRef<string | null>(conversationId);
   const modeRef = useRef(mode);
@@ -206,19 +207,40 @@ export function useVoiceWebSocket({
         setPendingAction(null);
       }
 
-      const msg: ChatMessage = {
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        sender: 'assistant',
-        text,
-        toolUsed: opts.toolUsed ?? null,
-        toolResult: opts.toolResult ?? null,
-        audio: opts.audio ?? null,
-        visemes: opts.visemes ?? [],
-        emotion: opts.emotion ?? 'idle',
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      };
+      const previewId = voicePreviewIdRef.current;
+      voicePreviewIdRef.current = null;
 
-      setMessages((prev) => [...prev, msg]);
+      if (previewId) {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === previewId
+              ? {
+                  ...m,
+                  text,
+                  toolUsed: opts.toolUsed ?? null,
+                  toolResult: opts.toolResult ?? null,
+                  audio: opts.audio ?? null,
+                  visemes: opts.visemes ?? [],
+                  emotion: opts.emotion ?? 'idle',
+                }
+              : m
+          )
+        );
+      } else {
+        const msg: ChatMessage = {
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          sender: 'assistant',
+          text,
+          toolUsed: opts.toolUsed ?? null,
+          toolResult: opts.toolResult ?? null,
+          audio: opts.audio ?? null,
+          visemes: opts.visemes ?? [],
+          emotion: opts.emotion ?? 'idle',
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        };
+
+        setMessages((prev) => [...prev, msg]);
+      }
       setLiveSubtitle(text);
 
       if (opts.audio && !mutedRef.current) {
@@ -302,6 +324,11 @@ export function useVoiceWebSocket({
           } else if (msg.type === 'idle') {
             if (!lipSyncRef.current.isPlayingRef.current && !isRecordingRef.current) {
               setAvatarState('idle');
+              if (voiceSessionRef.current) {
+                scheduleNextVoiceTurn(260);
+              } else {
+                setVoicePhase('off');
+              }
             }
           } else if (msg.type === 'error') {
             if (msg.code === 'empty_transcript' && voiceSessionRef.current) {
@@ -322,12 +349,34 @@ export function useVoiceWebSocket({
               }, 2200);
             }
           } else if (msg.type === 'transcript') {
+            voicePreviewIdRef.current = null;
             setMessages((prev) => [
               ...prev,
               {
                 id: `${Date.now()}-u`,
                 sender: 'user',
                 text: msg.text,
+                timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+              },
+            ]);
+          } else if (msg.type === 'assistant_text') {
+            if (msg.conversation_id) {
+              setConversationId(msg.conversation_id);
+              conversationIdRef.current = msg.conversation_id;
+            }
+            const pId = `${Date.now()}-ap`;
+            voicePreviewIdRef.current = pId;
+            setLiveSubtitle(msg.text);
+            if (msg.emotion) setAvatarState(msg.emotion);
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: pId,
+                sender: 'assistant',
+                text: msg.text,
+                toolUsed: msg.tool_used ?? null,
+                toolResult: msg.tool_result ?? null,
+                emotion: msg.emotion ?? 'happy',
                 timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
               },
             ]);
@@ -357,6 +406,21 @@ export function useVoiceWebSocket({
       wsRef.current?.close();
     };
   }, [scheduleNextVoiceTurn]);
+
+  // Safety watchdog: never let voicePhase get stuck in 'processing' indefinitely
+  useEffect(() => {
+    if (voicePhase !== 'processing') return;
+    const timer = window.setTimeout(() => {
+      if (voiceSessionRef.current) {
+        setAvatarState('idle');
+        scheduleNextVoiceTurn(250);
+      } else {
+        setVoicePhase('off');
+        setAvatarState('idle');
+      }
+    }, 25_000);
+    return () => window.clearTimeout(timer);
+  }, [voicePhase, scheduleNextVoiceTurn]);
 
   const teardownMic = useCallback(() => {
     micLevelRef.current = 0;
@@ -538,12 +602,17 @@ export function useVoiceWebSocket({
       let noiseFloor = 0.004;
       let speechStreakAt: number | null = null;
       let hadSpeech = false;
+      let speechStartedAt = 0;
       let silenceStartedAt: number | null = null;
       const startedAt = performance.now();
 
       const processFrame = (frame: Float32Array) => {
         if (!isRecordingRef.current) return;
         pcmChunksRef.current.push(frame);
+        // Keep only a compact ~350ms pre-roll before speech begins so Whisper never transcribes long dead silence
+        if (!hadSpeech && pcmChunksRef.current.length > 14) {
+          pcmChunksRef.current.shift();
+        }
 
         let sumSq = 0;
         let peak = 0;
@@ -566,30 +635,35 @@ export function useVoiceWebSocket({
           noiseFloor = rms;
         }
 
-        const speechThresh = Math.max(0.007, Math.min(0.028, noiseFloor * 2.3));
-        const silenceThresh = Math.max(0.0045, Math.min(0.02, noiseFloor * 1.6));
+        // Balanced for laptop internal mics while ignoring quiet keyboard clicks/fan hum
+        const speechThresh = Math.max(0.0085, Math.min(0.032, noiseFloor * 2.4));
+        const silenceThresh = Math.max(0.005, Math.min(0.02, noiseFloor * 1.6));
 
-        if (rms > speechThresh || peak > 0.035) {
+        if (rms > speechThresh || peak > 0.034) {
           silenceStartedAt = null;
           if (speechStreakAt === null) {
             speechStreakAt = now;
-          } else if (!hadSpeech && now - speechStreakAt >= 90) {
+          } else if (!hadSpeech && now - speechStreakAt >= 110) {
             hadSpeech = true;
+            speechStartedAt = now;
             setVoicePhase('hearing');
+          }
+          if (hadSpeech && now - speechStartedAt > 12_000) {
+            stopAndSendCurrentTurn();
           }
         } else if (hadSpeech && rms > silenceThresh) {
           silenceStartedAt = null;
+          if (now - speechStartedAt > 12_000) {
+            stopAndSendCurrentTurn();
+          }
         } else {
           speechStreakAt = null;
-          if (hadSpeech && elapsed > 450) {
+          if (hadSpeech && now - speechStartedAt > 350) {
             if (silenceStartedAt === null) {
               silenceStartedAt = now;
-            } else if (now - silenceStartedAt > 650) {
+            } else if (now - silenceStartedAt > 580) {
               stopAndSendCurrentTurn();
             }
-          } else if (!hadSpeech && elapsed > 35_000) {
-            // Reset silent buffer periodically so memory doesn't grow while idle
-            pcmChunksRef.current = [];
           }
         }
       };
@@ -713,11 +787,122 @@ export function useVoiceWebSocket({
     setAvatarState('thinking');
 
     try {
+      const assistantId = `${Date.now()}-a`;
+      const timestamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      let streamMessageAdded = false;
+
+      const res = await fetch(`${API_BASE}/chat/stream`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: text,
+          mode: modeRef.current,
+          conversation_id: conversationIdRef.current,
+          tts: false,
+          voice: voiceRef.current,
+          auto_approve: autoApproveRef.current,
+        }),
+      });
+
+      if (res.ok && res.body) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let accumulated = '';
+        let doneData: Record<string, unknown> | null = null;
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() ?? '';
+
+          for (const line of lines) {
+            const trimmed = line.trim();
+            if (!trimmed) continue;
+            try {
+              const evt = JSON.parse(trimmed) as Record<string, unknown>;
+              if (evt.type === 'token' && typeof evt.token === 'string') {
+                accumulated += evt.token;
+                if (!streamMessageAdded) {
+                  streamMessageAdded = true;
+                  setMessages((prev) => [
+                    ...prev,
+                    { id: assistantId, sender: 'assistant', text: accumulated, timestamp },
+                  ]);
+                } else {
+                  setMessages((prev) =>
+                    prev.map((m) => (m.id === assistantId ? { ...m, text: accumulated } : m))
+                  );
+                }
+              } else if (evt.type === 'error') {
+                throw new Error(typeof evt.message === 'string' ? evt.message : 'Streaming failed');
+              } else if (evt.type === 'done') {
+                doneData = evt;
+              }
+            } catch {
+              // ignore partial JSON chunk
+            }
+          }
+        }
+
+        if (doneData) {
+          const finalText = (doneData.response as string) || accumulated;
+          const convId = doneData.conversation_id as string | undefined;
+          const toolUsed = (doneData.tool_used as string | null) ?? null;
+          const toolResult = (doneData.tool_result as Record<string, unknown> | null) ?? null;
+          const emotion = (doneData.emotion as AvatarState | undefined) ?? 'happy';
+
+          if (convId) {
+            setConversationId(convId);
+            conversationIdRef.current = convId;
+          }
+          setLiveSubtitle(finalText);
+          scheduleExpressionReset(emotion, 2200);
+
+          if (toolResult && toolResult.status === 'pending_confirmation') {
+            const pendingTool = String(toolResult.tool_name || toolUsed || '');
+            const pendingArgs = (toolResult.arguments as Record<string, unknown>) || {};
+            if (pendingTool) {
+              setPendingAction({ toolName: pendingTool, arguments: pendingArgs });
+            }
+          } else {
+            setPendingAction(null);
+          }
+
+          if (!streamMessageAdded) {
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: assistantId,
+                sender: 'assistant',
+                text: finalText,
+                toolUsed,
+                toolResult,
+                emotion,
+                timestamp,
+              },
+            ]);
+          } else {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId
+                  ? { ...m, text: finalText, toolUsed, toolResult, emotion }
+                  : m
+              )
+            );
+          }
+          return;
+        }
+      }
+
+      // Fallback to standard /chat if stream unavailable
       const data = await sendChat({
         message: text,
         mode: modeRef.current,
         conversation_id: conversationIdRef.current,
-        tts: !mutedRef.current,
+        tts: voiceSessionRef.current && !mutedRef.current,
         voice: voiceRef.current,
         auto_approve: autoApproveRef.current,
       });

@@ -70,7 +70,7 @@ _URL_PATTERN = re.compile(
 # passed as an application name to xdg-open or similar.
 _ALLOWED_APPLICATIONS: set[str] = {
     # Browsers
-    "firefox", "chromium", "google-chrome", "google-chrome-stable", "brave", "brave-browser", "opera", "microsoft-edge", "browser",
+    "firefox", "chromium", "chrome", "google-chrome", "google-chrome-stable", "brave", "brave-browser", "opera", "microsoft-edge", "browser",
     # Development & Terminals
     "code", "vscode", "vs code", "codium", "vscodium", "nvim", "vim", "nano",
     "kitty", "alacritty", "wezterm", "ghostty", "foot", "konsole", "gnome-terminal", "xfce4-terminal", "terminal",
@@ -173,6 +173,7 @@ class CommandValidator:
         aliases = {
             "vs code": "code",
             "visual studio code": "code",
+            "chrome": "google-chrome",
             "google chrome": "google-chrome",
             "file manager": "dolphin",
         }

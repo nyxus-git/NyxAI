@@ -72,8 +72,8 @@ class Settings(BaseSettings):
         description="Maximum tokens to send in conversation context window",
     )
     default_language: str = Field(
-        default="auto",
-        description="Default response language. 'auto' matches the user's language.",
+        default="en",
+        description="Default response language (English-only).",
     )
 
     # STT (Speech-to-Text)
@@ -90,8 +90,8 @@ class Settings(BaseSettings):
         description="Whisper compute type: float16 (CUDA), int8 (CPU). float16 on GPU is fastest.",
     )
     whisper_language: str = Field(
-        default="auto",
-        description="STT language hint: 'auto' for detection, or 'en', 'hi', 'mr' to force.",
+        default="en",
+        description="STT language code (default: 'en' for English-only).",
     )
 
     # TTS (Text-to-Speech)

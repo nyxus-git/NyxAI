@@ -39,7 +39,7 @@ if "QTWEBENGINE_CHROMIUM_FLAGS" not in os.environ:
     os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = _DEFAULT_CHROMIUM_FLAGS
 
 from PyQt6.QtCore import QTimer, Qt, QUrl
-from PyQt6.QtGui import QAction, QColor, QIcon
+from PyQt6.QtGui import QAction, QColor, QIcon, QKeySequence, QShortcut
 from PyQt6.QtNetwork import QLocalServer
 from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineSettings
 from PyQt6.QtWebEngineWidgets import QWebEngineView
@@ -340,6 +340,10 @@ class NyxDesktopWindow(QMainWindow):
         # System tray setup
         self._tray: QSystemTrayIcon | None = None
         self._setup_tray()
+
+        # Bind standard browser refresh shortcuts (Ctrl+R / F5)
+        QShortcut(QKeySequence("Ctrl+R"), self).activated.connect(self.hard_reload)
+        QShortcut(QKeySequence("F5"), self).activated.connect(self.hard_reload)
 
     def _load_app_or_splash(self) -> None:
         if is_backend_ready(self._app_url):

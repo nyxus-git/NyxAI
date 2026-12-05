@@ -160,40 +160,10 @@ class ChatService:
         if voice_mode:
             base_prompt += "\nReply concisely in 1-2 short natural spoken sentences unless asked for detail."
 
-        # Explicit language constraint based on input detection to prevent cross-language hallucination
-        from core.brain.language import detect_conversation_language
-        input_lang = detect_conversation_language(query)
-        if input_lang == "en":
-            base_prompt += (
-                "\n\n## CURRENT LANGUAGE: ENGLISH\n"
-                "- The user is speaking English. You MUST reply ONLY in natural, warm, conversational English.\n"
-                "- Never include Hindi or Marathi words or parenthetical translations.\n"
-                "- Example: \"Hello! I'm doing great, thanks for asking! How's your day going?\""
-            )
-        elif input_lang == "hinglish":
-            base_prompt += (
-                "\n\n## CURRENT LANGUAGE: HINGLISH\n"
-                "- The user is speaking Hinglish (Hindi/Marathi mixed with English in Latin script).\n"
-                "- Reply in warm, natural Hinglish with feminine first-person verbs ('kar rahi hoon', 'bataati hoon')."
-            )
-        elif input_lang == "hi":
-            base_prompt += (
-                "\n\n## CURRENT LANGUAGE: HINDI (हिंदी)\n"
-                "- The user is speaking Hindi. You MUST reply ONLY in pure, natural spoken Hindi (हिंदी).\n"
-                "- NEVER use Marathi words under any circumstances (NEVER use 'मी', 'आहे', 'आणि', 'काय', 'चाललंय', 'होती', 'मदत').\n"
-                "- Always use feminine verb endings (स्त्रीलिंग: 'कर सकती हूँ', 'बता रही हूँ', 'तैयार हूँ', 'सकती हूँ').\n"
-                "- Always use 'मैं' for I (never single-letter 'म').\n"
-                "- Example: \"नमस्ते! मैं बिल्कुल ठीक हूँ। बताइए, आज मैं आपकी क्या सहायता कर सकती हूँ?\""
-            )
-        elif input_lang == "mr":
-            base_prompt += (
-                "\n\n## CURRENT LANGUAGE: MARATHI (मराठी)\n"
-                "- The user is speaking Marathi. You MUST reply ONLY in pure, natural spoken Marathi (मराठी).\n"
-                "- NEVER use Hindi words under any circumstances (NEVER use 'मैं', 'हूँ', 'है', 'आप', 'नमस्ते', 'मदद', 'कैसे').\n"
-                "- Always use feminine verb endings (स्त्रीलिंग: 'करू शकते', 'सांगते', 'छान आहे').\n"
-                "- Always use 'मी' for I (never single-letter 'म').\n"
-                "- Example: \"नमस्कार! मी एकदम छान आहे. सांगा, आज आपण काय नवीन करूया?\""
-            )
+        base_prompt += (
+            "\n\n## LANGUAGE RULE\n"
+            "- Always reply ONLY in clear, natural conversational English."
+        )
 
         memory_context = await self._memory.build_system_prompt_context(query=query)
 
@@ -219,8 +189,8 @@ class ChatService:
         Returns:
             (response_text, None, None) — no tool used in companion mode.
         """
-        # Retrieve persistent history from SQLite
-        history = await self._memory.short_term.get_history(conv_key)
+        # Retrieve persistent history from SQLite (keep recent 8 messages for fast, accurate context)
+        history = (await self._memory.short_term.get_history(conv_key))[-8:]
 
         # Build memory-aware system message
         system_message = await self._build_system_message(query=message, voice_mode=voice_mode)
@@ -281,8 +251,8 @@ class ChatService:
         Returns:
             (response_text, tool_used, tool_result)
         """
-        # Retrieve persistent history from SQLite
-        history = await self._memory.short_term.get_history(conv_key)
+        # Retrieve persistent history from SQLite (keep recent 8 messages for fast, accurate context)
+        history = (await self._memory.short_term.get_history(conv_key))[-8:]
 
         logger.debug(
             "agent_delegating",

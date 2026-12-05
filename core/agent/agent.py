@@ -29,6 +29,7 @@ Design notes:
 
 from __future__ import annotations
 
+import json
 import re
 import uuid
 import aiosqlite
@@ -44,7 +45,27 @@ logger = get_logger(__name__)
 
 # Maximum number of tool call iterations per agent turn.
 # Prevents infinite loops if the LLM keeps calling tools without converging.
-MAX_ITERATIONS = 8
+MAX_ITERATIONS = 4
+
+
+def _extract_inline_tool_call(text: str) -> ToolCall | None:
+    """Parse raw JSON tool call emitted in content (optionally fenced) by small/fine-tuned models."""
+    stripped = (text or "").strip()
+    if stripped.startswith("```"):
+        stripped = re.sub(r"^```(?:json)?\s*|\s*```$", "", stripped, flags=re.IGNORECASE | re.DOTALL).strip()
+    if not stripped.startswith("{"):
+        return None
+    try:
+        parsed = json.loads(stripped)
+        if isinstance(parsed, dict):
+            tool_name = parsed.get("name") or parsed.get("tool")
+            if isinstance(tool_name, str) and tool_name.strip():
+                args = parsed.get("arguments") or {}
+                if isinstance(args, dict):
+                    return ToolCall(name=tool_name.strip(), arguments=args)
+    except Exception:
+        return None
+    return None
 
 # Agent mode system prompt extension — appended to the base system prompt
 # when running in agent mode to prime the model for tool use.
@@ -146,34 +167,11 @@ class NyxAgent:
         if voice_mode:
             system_content += "\n\n## Voice Mode Speed Rule\nReply concisely in 1-2 short, natural spoken sentences unless detailed explanation is requested."
 
-        # Explicit language constraint based on input detection to prevent cross-language hallucination
-        from core.brain.language import detect_conversation_language
-        input_lang = detect_conversation_language(message)
-        if input_lang == "en":
-            system_content += (
-                "\n\n## CURRENT LANGUAGE: ENGLISH\n"
-                "- The user is speaking English. You MUST reply ONLY in natural, warm, conversational English.\n"
-                "- Never include Hindi or Marathi words or translations."
-            )
-        elif input_lang == "hinglish":
-            system_content += (
-                "\n\n## CURRENT LANGUAGE: HINGLISH\n"
-                "- The user is speaking Hinglish. Reply naturally in warm Hinglish with feminine verbs ('kar rahi hoon', 'check karti hoon')."
-            )
-        elif input_lang == "hi":
-            system_content += (
-                "\n\n## CURRENT LANGUAGE: HINDI (हिंदी)\n"
-                "- The user is speaking Hindi. You MUST reply ONLY in pure, natural spoken Hindi (हिंदी).\n"
-                "- NEVER use Marathi words under any circumstances (NEVER use 'मी', 'आहे', 'आणि', 'काय', 'चाललंय', 'मदत').\n"
-                "- Always use feminine verb endings (स्त्रीलिंग: 'कर सकती हूँ', 'बता रही हूँ', 'तैयार हूँ')."
-            )
-        elif input_lang == "mr":
-            system_content += (
-                "\n\n## CURRENT LANGUAGE: MARATHI (मराठी)\n"
-                "- The user is speaking Marathi. You MUST reply ONLY in pure, natural spoken Marathi (मराठी).\n"
-                "- NEVER use Hindi words under any circumstances (NEVER use 'मैं', 'हूँ', 'है', 'आप', 'नमस्ते', 'मदद', 'कैसे').\n"
-                "- Always use feminine verb endings (स्त्रीलिंग: 'करू शकते', 'सांगते', 'छान आहे')."
-            )
+        # Enforce clean English-only responses
+        system_content += (
+            "\n\n## LANGUAGE RULE\n"
+            "- Always reply ONLY in clear, natural conversational English."
+        )
         
         # Media safeguard
         system_content += "\n\n## Media & Browser Safeguard\nNEVER open YouTube, launch web browsers, or play songs unless the user explicitly requested it with words like 'YouTube' or 'play'."
@@ -240,15 +238,43 @@ class NyxAgent:
                 temperature=0.1,  # Low temp for deterministic, accurate tool selection
             )
 
-            # Case 1: LLM responded with text — no tool call needed
+            # Case 1: LLM responded with text — no native tool_calls
             if not llm_response.has_tool_calls:
-                # Guard against small-model hallucination ("I opened X" or "as a text-based AI") when no tool ran
+                inline_tc = _extract_inline_tool_call(llm_response.content)
+                if inline_tc is not None:
+                    if tool_used is None:
+                        # Model emitted tool JSON as text; execute it cleanly as a real tool call
+                        llm_response.tool_calls = [inline_tc]
+                    else:
+                        # A tool already ran and model echoed raw JSON instead of summarizing;
+                        # synthesize a clean natural-language summary without tools.
+                        summary_resp = await self._llm.chat(
+                            messages=messages + [
+                                Message(
+                                    role=MessageRole.USER,
+                                    content="Summarize the tool result above in 1-3 clear sentences for the user. Do not output JSON.",
+                                )
+                            ],
+                            temperature=0.3,
+                            max_tokens=200,
+                        )
+                        from core.brain.language import normalize_response_text
+                        return AgentResponse(
+                            content=normalize_response_text(summary_resp.content),
+                            model=summary_resp.model,
+                            tool_used=tool_used,
+                            tool_result=tool_result_data,
+                            iterations=iterations,
+                        )
+
+            if not llm_response.has_tool_calls:
+                # Guard against small-model refusal ONLY when user explicitly asked to launch an app
                 if (
                     tool_used is None
                     and iterations == 1
-                    and re.search(r"\b(open|launch|start)\b", message, re.IGNORECASE)
+                    and "applications" in detected_domains
                     and re.search(
-                        r"\b(opened|launched|started|text-based|cannot open|can't open|don't have)\b",
+                        r"\b(cannot open|can't open|don't have|text-based)\b",
                         llm_response.content,
                         re.IGNORECASE,
                     )
