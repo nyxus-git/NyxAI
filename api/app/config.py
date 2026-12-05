@@ -174,6 +174,12 @@ class Settings(BaseSettings):
         ),
     )
 
+    # Knowledge Base (PostgreSQL + pgvector RAG)
+    postgres_dsn: str = Field(
+        default="postgresql://docmind:docmind@127.0.0.1:5432/nyxai",
+        description="PostgreSQL connection string for pgvector document & image RAG storage.",
+    )
+
     # Validators
     @field_validator("log_level")
     @classmethod

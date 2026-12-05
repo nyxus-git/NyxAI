@@ -275,3 +275,16 @@ async def trigger_proactive_sweep(request: Request) -> dict[str, Any]:
     return {"status": "ok", "audit": audit_result}
 
 
+@router.post(
+    "/stop-all",
+    summary="Stop all in-flight voice/agent turns and active TTS playback immediately",
+)
+async def stop_all_tasks() -> dict[str, Any]:
+    """Cancel active voice WS tasks and stop any playing audio."""
+    from api.app.routers.voice import cancel_all_voice_turns
+
+    cancelled = await cancel_all_voice_turns()
+    logger.info("system_stop_all_executed", cancelled_turns=cancelled)
+    return {"status": "stopped", "cancelled_turns": cancelled}
+
+

@@ -270,60 +270,95 @@ def read_webpage(url: str) -> ToolResult:
 
 async def deep_search(query: str) -> ToolResult:
     """
-    Query DuckDuckGo Instant Knowledge API to return factual answers directly.
+    Perform a fast headless web + knowledge search (DuckDuckGo Instant API + HTML search snippets)
+    returning grounded factual snippets and clickable source URLs without opening a browser.
     """
     clean_q = query.strip()
     if not clean_q:
         return ToolResult(tool_name="deep_search", success=False, error="Query cannot be empty.")
 
     logger.info("tool_deep_search", query=clean_q[:80])
+    results: list[dict[str, str]] = []
+    abstract = ""
+    heading = clean_q
+    source_url = ""
+
     try:
-        async with httpx.AsyncClient(timeout=8.0) as client:
-            resp = await client.get(
-                "https://api.duckduckgo.com/",
-                params={"q": clean_q, "format": "json", "no_html": "1", "skip_disambig": "1"},
-                headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) NyxAI/1.0"},
+        headers = {
+            "User-Agent": (
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
             )
-            if resp.status_code != 200:
-                return ToolResult(
-                    tool_name="deep_search",
-                    success=False,
-                    error=f"Search service returned {resp.status_code}",
+        }
+        async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
+            # 1. Instant Answer API
+            try:
+                resp = await client.get(
+                    "https://api.duckduckgo.com/",
+                    params={"q": clean_q, "format": "json", "no_html": "1", "skip_disambig": "1"},
+                    headers=headers,
                 )
+                if resp.status_code == 200:
+                    data = resp.json()
+                    abstract = data.get("AbstractText") or data.get("Abstract") or ""
+                    heading = data.get("Heading") or clean_q
+                    source_url = data.get("AbstractURL") or ""
+                    for item in data.get("RelatedTopics", [])[:4]:
+                        if isinstance(item, dict) and item.get("Text"):
+                            results.append({
+                                "title": item.get("Text", "")[:80],
+                                "snippet": item.get("Text", ""),
+                                "url": item.get("FirstURL", ""),
+                            })
+            except Exception:
+                pass
 
-            data = resp.json()
-            abstract = data.get("AbstractText") or data.get("Abstract") or ""
-            heading = data.get("Heading") or clean_q
-            source_url = data.get("AbstractURL") or ""
+            # 2. Headless HTML Search fallback when Instant API has no abstract
+            if not abstract or len(results) < 3:
+                try:
+                    html_resp = await client.post(
+                        "https://html.duckduckgo.com/html/",
+                        data={"q": clean_q},
+                        headers=headers,
+                    )
+                    if html_resp.status_code == 200:
+                        soup = BeautifulSoup(html_resp.text, "html.parser")
+                        for res_el in soup.select(".result")[:5]:
+                            a_tag = res_el.select_one("a.result__a")
+                            snip_tag = res_el.select_one(".result__snippet")
+                            if not a_tag:
+                                continue
+                            title = a_tag.get_text(" ", strip=True)
+                            href = str(a_tag.get("href") or "")
+                            snippet = snip_tag.get_text(" ", strip=True) if snip_tag else ""
+                            if title and (snippet or href):
+                                results.append({
+                                    "title": title,
+                                    "snippet": snippet,
+                                    "url": href,
+                                })
+                except Exception:
+                    pass
 
-            related = []
-            for item in data.get("RelatedTopics", []):
-                if isinstance(item, dict) and "Text" in item:
-                    related.append({
-                        "text": item.get("Text", ""),
-                        "url": item.get("FirstURL", ""),
-                    })
+        parts: list[str] = []
+        if abstract:
+            parts.append(f"**{heading}**: {abstract}" + (f" ({source_url})" if source_url else ""))
+        for idx, item in enumerate(results[:5], start=1):
+            parts.append(f"{idx}. **{item['title']}** — {item['snippet']} ({item['url']})")
 
-            if not abstract and related:
-                abstract = related[0]["text"]
-                source_url = source_url or related[0]["url"]
-
-            summary = f"**{heading}**\n\n{abstract}" if abstract else f"No direct instant summary found for '{clean_q}'."
-            if source_url:
-                summary += f"\n\nSource: {source_url}"
-
-            return ToolResult(
-                tool_name="deep_search",
-                success=True,
-                data={
-                    "query": clean_q,
-                    "heading": heading,
-                    "abstract": abstract,
-                    "source_url": source_url,
-                    "related_count": len(related),
-                },
-                display_text=summary,
-            )
+        summary = "\n".join(parts) if parts else f"No web results found for '{clean_q}'."
+        return ToolResult(
+            tool_name="deep_search",
+            success=True,
+            data={
+                "query": clean_q,
+                "heading": heading,
+                "abstract": abstract,
+                "source_url": source_url,
+                "results": results[:5],
+            },
+            display_text=summary,
+        )
     except Exception as e:
         logger.warning("deep_search_failed", query=clean_q, error=str(e))
         return ToolResult(tool_name="deep_search", success=False, error=str(e))

@@ -1,10 +1,14 @@
 import {
+  AssistantStyleMode,
   AvatarConfig,
   AvatarState,
   ConversationDetail,
   ConversationSummary,
   HealthInfo,
   JobsResponse,
+  KnowledgeDocument,
+  KnowledgeSearchHit,
+  KnowledgeSourceCitation,
   QuickActionResult,
   SystemTelemetry,
   VisemeFrame,
@@ -47,6 +51,9 @@ export interface ChatPayload {
   tts?: boolean;
   voice?: string;
   auto_approve?: boolean;
+  assistant_mode?: AssistantStyleMode;
+  document_ids?: string[];
+  use_web_search?: boolean;
 }
 
 export async function confirmAgentTool(payload: {
@@ -55,10 +62,11 @@ export async function confirmAgentTool(payload: {
   conversation_id?: string | null;
   tts?: boolean;
   voice?: string;
-}): Promise<ChatApiResponse> {
+}, signal?: AbortSignal): Promise<ChatApiResponse> {
   const res = await fetch(`${API_BASE}/agent/confirm`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    signal,
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
@@ -78,12 +86,18 @@ export interface ChatApiResponse {
   audio?: string | null;
   visemes?: VisemeFrame[];
   emotion?: AvatarState;
+  assistant_mode?: string;
+  sources?: KnowledgeSourceCitation[];
 }
 
-export async function sendChat(payload: ChatPayload): Promise<ChatApiResponse> {
+export async function sendChat(
+  payload: ChatPayload,
+  signal?: AbortSignal
+): Promise<ChatApiResponse> {
   const res = await fetch(`${API_BASE}/chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    signal,
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
@@ -231,6 +245,54 @@ export async function scanJobs(): Promise<JobsResponse> {
   const res = await fetch(`${API_BASE}/jobs/scan`, { method: 'POST' });
   if (!res.ok) throw new Error('Failed to scan jobs');
   return (await res.json()) as JobsResponse;
+}
+
+export async function uploadKnowledgeFile(file: File): Promise<{
+  status: string;
+  backend: string;
+  document: KnowledgeDocument;
+}> {
+  const form = new FormData();
+  form.append('file', file);
+  const res = await fetch(`${API_BASE}/knowledge/upload`, {
+    method: 'POST',
+    body: form,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err?.detail ?? `Upload failed (${res.status})`);
+  }
+  return await res.json();
+}
+
+export async function fetchKnowledgeDocuments(): Promise<{
+  backend: string;
+  documents: KnowledgeDocument[];
+}> {
+  const res = await fetch(`${API_BASE}/knowledge/documents`);
+  if (!res.ok) return { backend: 'unavailable', documents: [] };
+  return await res.json();
+}
+
+export async function searchKnowledge(
+  query: string,
+  documentIds?: string[],
+  topK = 5
+): Promise<{ backend: string; hits: KnowledgeSearchHit[] }> {
+  const res = await fetch(`${API_BASE}/knowledge/search`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ query, document_ids: documentIds, top_k: topK }),
+  });
+  if (!res.ok) throw new Error('Knowledge search failed');
+  return await res.json();
+}
+
+export async function deleteKnowledgeDocument(docId: string): Promise<boolean> {
+  const res = await fetch(`${API_BASE}/knowledge/documents/${encodeURIComponent(docId)}`, {
+    method: 'DELETE',
+  });
+  return res.ok;
 }
 
 

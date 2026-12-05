@@ -29,6 +29,7 @@ from api.app.config import get_settings
 from api.app.routers import avatar as avatar_router
 from api.app.routers import chat, health
 from api.app.routers import jobs as jobs_router
+from api.app.routers import knowledge as knowledge_router
 from api.app.routers import memory as memory_router
 from api.app.routers import system as system_router
 from api.app.routers import voice as voice_router
@@ -39,6 +40,7 @@ from core.agent.proactive import ProactiveSentinel
 from core.agent.supervisor import NyxSupervisor
 from core.agent.tool_registry import build_default_registry
 from core.brain.providers.ollama import OllamaProvider
+from core.knowledge.pgvector_store import PgVectorStore
 from core.logging import configure_logging, get_logger
 from core.memory import MemoryService
 from core.memory.database import MemoryDatabase
@@ -219,6 +221,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         agent=supervisor,
     )
 
+    # Step 7b: Initialize PostgreSQL + pgvector Knowledge Store
+    knowledge_store = PgVectorStore(
+        postgres_dsn=settings.postgres_dsn,
+        ollama_base_url=settings.ollama_base_url,
+        embedding_model=settings.embedding_model,
+    )
+    await knowledge_store.initialize()
+
     # Step 8: Initialize Proactive Sentinel
     proactive_sentinel = ProactiveSentinel(
         db_path=settings.memory_db_path,
@@ -233,6 +243,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     app.state.memory_service = memory_service
     app.state.chat_service = chat_service
     app.state.agent = supervisor
+    app.state.knowledge_store = knowledge_store
     app.state.base_agent = base_agent
     app.state.supervisor = supervisor
     app.state.tool_registry = tool_registry
@@ -296,6 +307,16 @@ def create_app() -> FastAPI:
     app.include_router(avatar_router.router)
     app.include_router(system_router.router)
     app.include_router(jobs_router.router)
+    app.include_router(knowledge_router.router)
+
+    # Serve uploaded knowledge files (images/PDF previews)
+    knowledge_uploads_dir = Path("./data/uploads")
+    knowledge_uploads_dir.mkdir(parents=True, exist_ok=True)
+    app.mount(
+        "/knowledge/uploads",
+        StaticFiles(directory=str(knowledge_uploads_dir)),
+        name="knowledge-uploads",
+    )
 
     # Serve uploaded/custom avatar assets
     avatar_assets_dir = ensure_avatar_assets_dir()

@@ -36,6 +36,10 @@ openwakeword>=0.4.0     # Wake-word detection & Silero VAD (Hey Nyx / Hey Jarvis
 # Memory / Persistence
 aiosqlite>=0.20.0        # Async SQLite driver for conversation + memory persistence
 chromadb>=0.5.0          # Local vector store for semantic memory retrieval
+psycopg[binary]>=3.2.0   # PostgreSQL async driver for pgvector RAG storage
+pgvector>=0.3.0          # pgvector support for PostgreSQL
+pymupdf>=1.24.0          # Fast PDF text/page extraction + OCR image rendering
+pillow>=10.3.0           # Image metadata & OCR preprocessing
 
 # Fine-Tuning
 transformers>=4.40.0     # Base HF models and training

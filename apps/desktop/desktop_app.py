@@ -231,6 +231,8 @@ def send_single_instance_command(
 ) -> bool:
     """If a responsive desktop window is running, send *command* and await an ACK."""
     if not SOCKET_PATH.exists():
+        if recover_unresponsive and _find_desktop_app_pids():
+            _cleanup_unresponsive_instance()
         return False
 
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -462,9 +464,24 @@ class NyxDesktopWindow(QMainWindow):
             conn.disconnectFromServer()
 
     def closeEvent(self, event) -> None:
+        self._force_quit = True
+        try:
+            self.web_page.setAudioMuted(True)
+            self.web_view.setUrl(QUrl("about:blank"))
+            self.web_page.deleteLater()
+        except Exception:
+            pass
+        try:
+            req = urllib.request.Request(f"{self._app_url}/system/stop-all", method="POST")
+            urllib.request.urlopen(req, timeout=0.3).close()
+        except Exception:
+            pass
+        if self._tray is not None:
+            self._tray.hide()
         self._cleanup_ipc()
         self._cleanup_backend()
         super().closeEvent(event)
+        QApplication.quit()
 
     def quit_app(self) -> None:
         self._force_quit = True

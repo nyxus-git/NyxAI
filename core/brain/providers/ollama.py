@@ -231,6 +231,8 @@ class OllamaProvider(LLMProvider):
         self,
         messages: list[Message],
         temperature: float = 0.7,
+        max_tokens: int | None = None,
+        num_ctx: int = 3072,
     ) -> AsyncGenerator[str, None]:
         """
         Stream chat response chunks from Ollama's /api/chat with stream=true.
@@ -241,6 +243,8 @@ class OllamaProvider(LLMProvider):
         Args:
             messages: Ordered conversation messages.
             temperature: Sampling temperature.
+            max_tokens: Optional completion cap.
+            num_ctx: Context window size for the streamed call.
 
         Yields:
             String chunks of the response as they are generated.
@@ -252,7 +256,8 @@ class OllamaProvider(LLMProvider):
             "keep_alive": "30m",
             "options": {
                 "temperature": temperature,
-                "num_ctx": 3072,
+                "num_ctx": num_ctx,
+                "num_predict": max_tokens if max_tokens is not None else 450,
                 "repeat_penalty": 1.1,
                 "top_p": 0.9,
             },

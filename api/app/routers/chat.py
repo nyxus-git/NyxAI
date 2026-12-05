@@ -89,6 +89,16 @@ async def chat(request: Request, body: ChatRequest) -> ChatResponse:
 
     # Convert string mode to AgentMode enum
     agent_mode = AgentMode(body.mode)
+    knowledge_store = getattr(request.app.state, "knowledge_store", None)
+
+    from core.knowledge.rag_context import gather_rag_and_search_context
+    is_expert, rag_context, sources = await gather_rag_and_search_context(
+        query=body.message,
+        knowledge_store=knowledge_store,
+        assistant_mode=body.assistant_mode,
+        document_ids=body.document_ids,
+        use_web_search=body.use_web_search,
+    )
 
     try:
         response_text, conversation_id, tool_used, tool_result = await chat_service.chat(
@@ -97,6 +107,8 @@ async def chat(request: Request, body: ChatRequest) -> ChatResponse:
             mode=agent_mode,
             auto_approve=body.auto_approve,
             voice_mode=body.voice_mode,
+            expert_context=rag_context,
+            is_expert=is_expert,
         )
 
     except LLMConnectionError as e:
@@ -171,23 +183,27 @@ async def chat(request: Request, body: ChatRequest) -> ChatResponse:
         audio=audio_b64,
         visemes=[VisemeFrameSchema(**frame) for frame in visemes_raw],
         emotion=emotion,
+        assistant_mode="expert" if is_expert else "companion",
+        sources=sources,
     )
 
 
 @router.post("/chat/stream", summary="Stream a chat response as NDJSON")
 async def chat_stream(request: Request, body: ChatRequest) -> StreamingResponse:
     """
-    Stream tokens immediately for conversational queries, or return instant
-    fast-path / tool results as a single NDJSON completion event.
+    Stream tokens immediately for conversational or Expert/RAG/Interview queries,
+    or return instant fast-path / tool results as a single NDJSON completion event.
     """
     chat_service = request.app.state.chat_service
     llm_provider = request.app.state.llm_provider
     memory_service = chat_service._memory
+    knowledge_store = getattr(request.app.state, "knowledge_store", None)
 
     async def event_generator():
         try:
             from core.agent.router import DomainClassifier
             from core.brain.llm import Message, MessageRole
+            from core.knowledge.rag_context import gather_rag_and_search_context
 
             conv_uuid = body.conversation_id or uuid.uuid4()
             conv_key = str(conv_uuid)
@@ -197,26 +213,42 @@ async def chat_stream(request: Request, body: ChatRequest) -> StreamingResponse:
             )
 
             clean = body.message.strip().lower()
-            is_fastpath = clean in {
-                "hi", "hey", "hello", "hi nyx", "hey nyx", "hello nyx", "wake up nyx", "nyx",
-            } or any(
-                k in clean
-                for k in (
-                    "system health", "full system health", "telemetry check", "cpu and ram",
-                    "battery and cpu", "check my battery", "what's my battery", "what is my battery",
-                    "arch update", "arch linux update", "pacman -qu", "checkupdates",
-                    "scan job", "job board", "jobs queue", "pending jobs", "job matches",
-                    "activate all tasks", "activate tasks", "morning routine", "daily briefing",
-                    "daily digest", "morning briefing", "system briefing", "brief me", "run all tasks",
-                    "youtube",
+            is_fastpath = (
+                not body.document_ids
+                and not body.use_web_search
+                and body.assistant_mode != "expert"
+                and (
+                    clean in {
+                        "hi", "hey", "hello", "hi nyx", "hey nyx", "hello nyx", "wake up nyx", "nyx",
+                    }
+                    or any(
+                        k in clean
+                        for k in (
+                            "system health", "full system health", "telemetry check", "cpu and ram",
+                            "battery and cpu", "check my battery", "what's my battery", "what is my battery",
+                            "arch update", "arch linux update", "pacman -qu", "checkupdates",
+                            "scan job", "job board", "jobs queue", "pending jobs", "job matches",
+                            "activate all tasks", "activate tasks", "morning routine", "daily briefing",
+                            "daily digest", "morning briefing", "system briefing", "brief me", "run all tasks",
+                            "youtube",
+                        )
+                    )
                 )
             )
 
             agent_mode = AgentMode(body.mode)
             detected_domains = DomainClassifier().classify(body.message) if agent_mode == AgentMode.AGENT else []
 
-            # If fast-path OR tool-calling domain is detected, run Supervisor/Agent directly
-            if is_fastpath or detected_domains:
+            # Route desktop/system/app tools when explicitly requested and no RAG docs are attached
+            use_agent_tools = (
+                not body.document_ids
+                and not body.use_web_search
+                and body.assistant_mode != "expert"
+                and bool(detected_domains)
+                and detected_domains != ["browser"]
+            )
+
+            if is_fastpath or use_agent_tools:
                 response_text, resolved_conv_id, tool_used, tool_result = await chat_service.chat(
                     message=body.message,
                     conversation_id=conv_uuid,
@@ -234,20 +266,41 @@ async def chat_stream(request: Request, body: ChatRequest) -> StreamingResponse:
                     "tool_used": tool_used,
                     "tool_result": tool_result,
                     "emotion": emotion,
+                    "assistant_mode": "companion",
+                    "sources": [],
                 }
                 yield json.dumps(payload) + "\n"
                 return
 
-            # Pure conversational query -> true token-by-token streaming!
+            # Gather Hybrid pgvector RAG + headless Quick Web Search if in Expert/Auto/PDF mode
+            is_expert, rag_context, sources = await gather_rag_and_search_context(
+                query=body.message,
+                knowledge_store=knowledge_store,
+                assistant_mode=body.assistant_mode,
+                document_ids=body.document_ids,
+                use_web_search=body.use_web_search,
+            )
+
             history = await memory_service.short_term.get_history(conv_key)
             history = history[-8:]
             system_msg = await chat_service._build_system_message(
-                query=body.message, voice_mode=body.voice_mode
+                query=body.message,
+                voice_mode=body.voice_mode,
+                is_expert=is_expert,
+                extra_context=rag_context,
             )
             user_msg = Message(role=MessageRole.USER, content=body.message)
             full_tokens: list[str] = []
 
-            async for chunk in llm_provider.stream_chat([system_msg] + history + [user_msg]):
+            async for chunk in llm_provider.stream_chat(
+                [system_msg] + history + [user_msg],
+                temperature=0.35 if is_expert else 0.7,
+                max_tokens=720 if is_expert else 260,
+                num_ctx=4096 if is_expert else 2048,
+            ):
+                if await request.is_disconnected():
+                    logger.info("chat_stream_client_disconnected")
+                    return
                 if chunk:
                     full_tokens.append(chunk)
                     yield json.dumps({"type": "token", "token": chunk}) + "\n"
@@ -272,6 +325,8 @@ async def chat_stream(request: Request, body: ChatRequest) -> StreamingResponse:
                     "tool_used": None,
                     "tool_result": None,
                     "emotion": emotion,
+                    "assistant_mode": "expert" if is_expert else "companion",
+                    "sources": sources,
                 }
             ) + "\n"
         except Exception as exc:

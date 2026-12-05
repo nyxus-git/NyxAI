@@ -62,6 +62,13 @@ export const StitchShell: React.FC<StitchShellProps> = ({
   children,
 }) => {
   const [collapsed, setCollapsed] = useState(false);
+  const [justStopped, setJustStopped] = useState(false);
+
+  const handleStopClick = () => {
+    onStopAll();
+    setJustStopped(true);
+    window.setTimeout(() => setJustStopped(false), 1500);
+  };
 
   const isOnline =
     health?.status === 'healthy' ||
@@ -225,12 +232,18 @@ export const StitchShell: React.FC<StitchShellProps> = ({
             {/* Stop All / Interrupt */}
             <button
               type="button"
-              onClick={onStopAll}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-rose-status/15 text-rose-status border border-rose-status/30 hover:bg-rose-status/25 transition-colors"
+              onClick={handleStopClick}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                justStopped
+                  ? 'bg-emerald-status/20 text-emerald-status border-emerald-status/40'
+                  : 'bg-rose-status/15 text-rose-status border-rose-status/30 hover:bg-rose-status/25'
+              }`}
               title="Stop voice / interrupt active agents"
             >
               <Square className="w-3 h-3 fill-current" />
-              <span className="hidden sm:inline">Stop All</span>
+              <span className="hidden sm:inline">
+                {justStopped ? 'Stopped' : 'Stop All'}
+              </span>
             </button>
           </div>
         </header>

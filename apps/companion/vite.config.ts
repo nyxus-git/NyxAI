@@ -31,6 +31,10 @@ export default defineConfig({
         target: 'http://127.0.0.1:19420',
         changeOrigin: true,
       },
+      '/knowledge': {
+        target: 'http://127.0.0.1:19420',
+        changeOrigin: true,
+      },
       '/voice': {
         target: 'ws://127.0.0.1:19420',
         ws: true,

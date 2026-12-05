@@ -48,6 +48,46 @@ export interface AvatarConfig {
   available_voices?: VoiceOption[];
 }
 
+export interface KnowledgeDocument {
+  id: string;
+  filename: string;
+  file_type: 'pdf' | 'image' | 'text' | string;
+  content_type: string;
+  file_size: number;
+  page_count: number;
+  chunk_count: number;
+  summary: string;
+  preview: string;
+  asset_url?: string | null;
+  backend?: string;
+  created_at: string;
+}
+
+export interface KnowledgeSourceCitation {
+  kind: 'document' | 'web';
+  document_id?: string;
+  title: string;
+  file_type?: string;
+  page?: number;
+  section?: string;
+  snippet?: string;
+  url?: string;
+  score?: number;
+}
+
+export interface KnowledgeSearchHit {
+  document_id: string;
+  filename: string;
+  file_type: string;
+  chunk_index: number;
+  page_number: number;
+  section_title: string;
+  content: string;
+  score: number;
+}
+
+export type AssistantStyleMode = 'auto' | 'companion' | 'expert';
+
 export interface ChatMessage {
   id: string;
   sender: 'user' | 'assistant';
@@ -57,6 +97,9 @@ export interface ChatMessage {
   audio?: string | null;
   visemes?: VisemeFrame[];
   emotion?: AvatarState;
+  assistantMode?: string;
+  sources?: KnowledgeSourceCitation[];
+  attachments?: KnowledgeDocument[];
   timestamp: string;
 }
 

@@ -6,7 +6,14 @@ import {
   getWebSocketUrl,
   sendChat,
 } from '../services/api';
-import { AvatarState, ChatMessage, VisemeFrame } from '../types/companion';
+import {
+  AssistantStyleMode,
+  AvatarState,
+  ChatMessage,
+  KnowledgeDocument,
+  KnowledgeSourceCitation,
+  VisemeFrame,
+} from '../types/companion';
 import { encodeWav16kBase64 } from '../utils/wavRecorder';
 import { LipSyncLiveState, useAudioLipSync } from './useAudioLipSync';
 
@@ -30,6 +37,13 @@ interface UseVoiceCompanionOptions {
   autoApprove: boolean;
 }
 
+export interface SendTextOptions {
+  assistantMode?: AssistantStyleMode;
+  documentIds?: string[];
+  useWebSearch?: boolean;
+  attachments?: KnowledgeDocument[];
+}
+
 export interface UseVoiceCompanionReturn {
   avatarState: AvatarState;
   voicePhase: VoicePhase;
@@ -47,7 +61,8 @@ export interface UseVoiceCompanionReturn {
   endVoiceSession: () => void;
   sendCurrentVoiceTurn: () => void;
   interruptSpeaking: () => void;
-  sendTextMessage: (text: string) => Promise<void>;
+  stopAll: () => void;
+  sendTextMessage: (text: string, opts?: SendTextOptions) => Promise<void>;
   replayMessageAudio: (msg: ChatMessage) => void;
   approvePendingAction: () => Promise<void>;
   dismissPendingAction: () => void;
@@ -105,6 +120,8 @@ export function useVoiceWebSocket({
   const voiceSessionRef = useRef<boolean>(false);
   const micLevelRef = useRef<number>(0);
   const voicePreviewIdRef = useRef<string | null>(null);
+  const stoppedByUserRef = useRef<boolean>(false);
+  const chatAbortRef = useRef<AbortController | null>(null);
 
   const conversationIdRef = useRef<string | null>(conversationId);
   const modeRef = useRef(mode);
@@ -349,6 +366,7 @@ export function useVoiceWebSocket({
               }, 2200);
             }
           } else if (msg.type === 'transcript') {
+            if (stoppedByUserRef.current) return;
             voicePreviewIdRef.current = null;
             setMessages((prev) => [
               ...prev,
@@ -360,6 +378,7 @@ export function useVoiceWebSocket({
               },
             ]);
           } else if (msg.type === 'assistant_text') {
+            if (stoppedByUserRef.current) return;
             if (msg.conversation_id) {
               setConversationId(msg.conversation_id);
               conversationIdRef.current = msg.conversation_id;
@@ -381,6 +400,7 @@ export function useVoiceWebSocket({
               },
             ]);
           } else if (msg.type === 'response') {
+            if (stoppedByUserRef.current) return;
             handleReplyRef.current(msg.text, {
               audio: msg.audio,
               visemes: msg.visemes,
@@ -473,6 +493,7 @@ export function useVoiceWebSocket({
         return;
       }
 
+      stoppedByUserRef.current = false;
       setAvatarState('thinking');
       if (voiceSessionRef.current) setVoicePhase('processing');
 
@@ -727,6 +748,7 @@ export function useVoiceWebSocket({
 
   const startVoiceSession = useCallback(async () => {
     if (voiceSessionRef.current) return;
+    stoppedByUserRef.current = false;
     voiceSessionRef.current = true;
     setVoiceSessionActive(true);
     setErrorBanner(null);
@@ -734,6 +756,7 @@ export function useVoiceWebSocket({
   }, [startListeningTurn]);
 
   const endVoiceSession = useCallback(() => {
+    stoppedByUserRef.current = true;
     voiceSessionRef.current = false;
     setVoiceSessionActive(false);
     if (nextTurnTimerRef.current !== null) {
@@ -745,9 +768,41 @@ export function useVoiceWebSocket({
     pcmChunksRef.current = [];
     teardownMic();
     lipSyncRef.current.stopAudio();
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'stop' }));
+    }
     setVoicePhase('off');
     setAvatarState('idle');
   }, [teardownMic]);
+
+  const stopAll = useCallback(() => {
+    stoppedByUserRef.current = true;
+    if (chatAbortRef.current) {
+      chatAbortRef.current.abort();
+      chatAbortRef.current = null;
+    }
+    endVoiceSession();
+    setPendingAction(null);
+    fetch(`${API_BASE}/system/stop-all`, { method: 'POST', keepalive: true }).catch(() => {});
+  }, [endVoiceSession]);
+
+  // Cancel backend turns and stop audio whenever the window/tab closes or reloads
+  useEffect(() => {
+    const onUnload = () => {
+      try {
+        stopAll();
+      } catch {
+        // ignore unload errors
+      }
+    };
+    window.addEventListener('pagehide', onUnload);
+    window.addEventListener('beforeunload', onUnload);
+    return () => {
+      window.removeEventListener('pagehide', onUnload);
+      window.removeEventListener('beforeunload', onUnload);
+      onUnload();
+    };
+  }, [stopAll]);
 
   const interruptSpeaking = useCallback(() => {
     lipSyncRef.current.stopAudio();
@@ -773,7 +828,7 @@ export function useVoiceWebSocket({
     };
   }, [teardownMic]);
 
-  const sendTextMessage = useCallback(async (text: string) => {
+  const sendTextMessage = useCallback(async (text: string, opts?: SendTextOptions) => {
     lipSyncRef.current.stopAudio();
     setErrorBanner(null);
 
@@ -781,12 +836,18 @@ export function useVoiceWebSocket({
       id: `${Date.now()}-u`,
       sender: 'user',
       text,
+      attachments: opts?.attachments,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     };
     setMessages((prev) => [...prev, userMsg]);
     setAvatarState('thinking');
 
     try {
+      stoppedByUserRef.current = false;
+      chatAbortRef.current?.abort();
+      const abortCtrl = new AbortController();
+      chatAbortRef.current = abortCtrl;
+
       const assistantId = `${Date.now()}-a`;
       const timestamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
       let streamMessageAdded = false;
@@ -794,6 +855,7 @@ export function useVoiceWebSocket({
       const res = await fetch(`${API_BASE}/chat/stream`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: abortCtrl.signal,
         body: JSON.stringify({
           message: text,
           mode: modeRef.current,
@@ -801,6 +863,9 @@ export function useVoiceWebSocket({
           tts: false,
           voice: voiceRef.current,
           auto_approve: autoApproveRef.current,
+          assistant_mode: opts?.assistantMode ?? 'auto',
+          document_ids: opts?.documentIds ?? [],
+          use_web_search: opts?.useWebSearch ?? false,
         }),
       });
 
@@ -821,6 +886,7 @@ export function useVoiceWebSocket({
           for (const line of lines) {
             const trimmed = line.trim();
             if (!trimmed) continue;
+            let streamErrMsg: string | null = null;
             try {
               const evt = JSON.parse(trimmed) as Record<string, unknown>;
               if (evt.type === 'token' && typeof evt.token === 'string') {
@@ -837,12 +903,15 @@ export function useVoiceWebSocket({
                   );
                 }
               } else if (evt.type === 'error') {
-                throw new Error(typeof evt.message === 'string' ? evt.message : 'Streaming failed');
+                streamErrMsg = typeof evt.message === 'string' ? evt.message : 'Streaming failed';
               } else if (evt.type === 'done') {
                 doneData = evt;
               }
             } catch {
               // ignore partial JSON chunk
+            }
+            if (streamErrMsg) {
+              throw new Error(streamErrMsg);
             }
           }
         }
@@ -853,6 +922,8 @@ export function useVoiceWebSocket({
           const toolUsed = (doneData.tool_used as string | null) ?? null;
           const toolResult = (doneData.tool_result as Record<string, unknown> | null) ?? null;
           const emotion = (doneData.emotion as AvatarState | undefined) ?? 'happy';
+          const assistantMode = (doneData.assistant_mode as string | undefined) ?? 'companion';
+          const sources = (doneData.sources as KnowledgeSourceCitation[] | undefined) ?? [];
 
           if (convId) {
             setConversationId(convId);
@@ -881,6 +952,8 @@ export function useVoiceWebSocket({
                 toolUsed,
                 toolResult,
                 emotion,
+                assistantMode,
+                sources,
                 timestamp,
               },
             ]);
@@ -888,7 +961,7 @@ export function useVoiceWebSocket({
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === assistantId
-                  ? { ...m, text: finalText, toolUsed, toolResult, emotion }
+                  ? { ...m, text: finalText, toolUsed, toolResult, emotion, assistantMode, sources }
                   : m
               )
             );
@@ -898,14 +971,20 @@ export function useVoiceWebSocket({
       }
 
       // Fallback to standard /chat if stream unavailable
-      const data = await sendChat({
-        message: text,
-        mode: modeRef.current,
-        conversation_id: conversationIdRef.current,
-        tts: voiceSessionRef.current && !mutedRef.current,
-        voice: voiceRef.current,
-        auto_approve: autoApproveRef.current,
-      });
+      const data = await sendChat(
+        {
+          message: text,
+          mode: modeRef.current,
+          conversation_id: conversationIdRef.current,
+          tts: voiceSessionRef.current && !mutedRef.current,
+          voice: voiceRef.current,
+          auto_approve: autoApproveRef.current,
+          assistant_mode: opts?.assistantMode ?? 'auto',
+          document_ids: opts?.documentIds ?? [],
+          use_web_search: opts?.useWebSearch ?? false,
+        },
+        abortCtrl.signal
+      );
 
       handleReplyRef.current(data.response, {
         audio: data.audio,
@@ -916,6 +995,10 @@ export function useVoiceWebSocket({
         convId: data.conversation_id,
       });
     } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        setAvatarState('idle');
+        return;
+      }
       const msg = err instanceof Error ? err.message : 'Failed to reach NyxAI backend.';
       setErrorBanner(msg);
       setAvatarState('concerned');
@@ -929,13 +1012,20 @@ export function useVoiceWebSocket({
     setPendingAction(null);
     setAvatarState('thinking');
     try {
-      const data = await confirmAgentTool({
-        tool_name: action.toolName,
-        arguments: action.arguments,
-        conversation_id: conversationIdRef.current,
-        tts: !mutedRef.current,
-        voice: voiceRef.current,
-      });
+      stoppedByUserRef.current = false;
+      chatAbortRef.current?.abort();
+      const abortCtrl = new AbortController();
+      chatAbortRef.current = abortCtrl;
+      const data = await confirmAgentTool(
+        {
+          tool_name: action.toolName,
+          arguments: action.arguments,
+          conversation_id: conversationIdRef.current,
+          tts: !mutedRef.current,
+          voice: voiceRef.current,
+        },
+        abortCtrl.signal
+      );
       handleReplyRef.current(data.response, {
         audio: data.audio,
         visemes: data.visemes,
@@ -1019,6 +1109,7 @@ export function useVoiceWebSocket({
     endVoiceSession,
     sendCurrentVoiceTurn: stopAndSendCurrentTurn,
     interruptSpeaking,
+    stopAll,
     sendTextMessage,
     replayMessageAudio,
     approvePendingAction,

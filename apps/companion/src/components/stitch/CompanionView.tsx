@@ -3,25 +3,35 @@ import {
   Camera,
   CheckCircle2,
   Cpu,
+  Database,
+  FileText,
+  Globe,
+  Image as ImageIcon,
+  Loader2,
   Mic,
+  Paperclip,
   Send,
   Sparkles,
   Square,
+  X,
   XCircle,
 } from 'lucide-react';
 import {
+  AssistantStyleMode,
   AvatarConfig,
   AvatarState,
   ChatMessage,
+  KnowledgeDocument,
   SystemTelemetry,
 } from '../../types/companion';
 import { LipSyncLiveState } from '../../hooks/useAudioLipSync';
-import { PendingToolAction } from '../../hooks/useVoiceWebSocket';
-import { resolveAssetUrl } from '../../services/api';
+import { PendingToolAction, SendTextOptions } from '../../hooks/useVoiceWebSocket';
+import { resolveAssetUrl, uploadKnowledgeFile } from '../../services/api';
 import { DEFAULT_AVATAR_LANDMARKS } from '../../utils/faceLandmarks';
 import { PhotoAvatarCanvas } from '../avatar/PhotoAvatarCanvas';
 import { StylizedGirlCanvas } from '../avatar/StylizedGirlCanvas';
 import { VrmAvatarCanvas } from '../avatar/VrmAvatarCanvas';
+import { MarkdownMessage } from './MarkdownMessage';
 
 const DEFAULT_STITCH_PORTRAIT =
   'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=900&q=80';
@@ -41,7 +51,7 @@ interface CompanionViewProps {
   onToggleVoice: () => void;
   onSendVoiceTurn: () => void;
   onInterrupt: () => void;
-  onSendMessage: (text: string) => void;
+  onSendMessage: (text: string, opts?: SendTextOptions) => void;
   onUploadPhoto: (file: File) => Promise<void>;
   onQuickChip: (action: string, promptText: string) => void;
   onApproveAction: () => void;
@@ -49,6 +59,7 @@ interface CompanionViewProps {
 }
 
 const QUICK_CHIPS = [
+  { label: 'Interview Prep', action: 'interview_prep', prompt: 'Prepare me for my AI Engineer interview tomorrow: quiz me on RAG, pgvector Hybrid Search, and LLM agents.' },
   { label: 'Check Arch Updates', action: 'arch_updates', prompt: 'Check my Arch Linux updates and summarize.' },
   { label: 'Scan Job Board', action: 'scan_jobs', prompt: 'Scan job boards for high-match AI & Systems roles.' },
   { label: 'Daily Digest', action: 'daily_digest', prompt: 'Give me my daily digest and priorities.' },
@@ -78,7 +89,16 @@ export const CompanionView: React.FC<CompanionViewProps> = ({
 }) => {
   const [input, setInput] = useState('');
   const [uploading, setUploading] = useState(false);
+  const [assistantMode, setAssistantMode] = useState<AssistantStyleMode>('auto');
+  const [useWebSearch, setUseWebSearch] = useState(false);
+  const [attachedDocs, setAttachedDocs] = useState<KnowledgeDocument[]>([]);
+  const [pinnedDocs, setPinnedDocs] = useState<KnowledgeDocument[]>([]);
+  const [docUploading, setDocUploading] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const docInputRef = useRef<HTMLInputElement | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -92,9 +112,29 @@ export const CompanionView: React.FC<CompanionViewProps> = ({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = input.trim();
-    if (!trimmed) return;
-    onSendMessage(trimmed);
+    if (!trimmed && attachedDocs.length === 0) return;
+
+    const activeDocs = attachedDocs.length > 0 ? attachedDocs : pinnedDocs;
+    const finalPrompt =
+      trimmed ||
+      `Analyze the uploaded file(s) (${activeDocs.map((d) => d.filename).join(', ')}) and list all extracted details clearly.`;
+
+    if (attachedDocs.length > 0) {
+      setPinnedDocs((prev) => {
+        const map = new Map(prev.map((d) => [d.id, d]));
+        for (const d of attachedDocs) map.set(d.id, d);
+        return Array.from(map.values());
+      });
+    }
+
+    onSendMessage(finalPrompt, {
+      assistantMode: activeDocs.length > 0 || useWebSearch ? 'expert' : assistantMode,
+      documentIds: activeDocs.map((d) => d.id),
+      useWebSearch,
+      attachments: attachedDocs,
+    });
     setInput('');
+    setAttachedDocs([]);
   };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -109,6 +149,30 @@ export const CompanionView: React.FC<CompanionViewProps> = ({
     }
   };
 
+  const ingestFiles = async (files: FileList | File[]) => {
+    const list = Array.from(files);
+    if (list.length === 0) return;
+    setDocUploading(true);
+    setUploadError(null);
+    try {
+      for (const f of list) {
+        const res = await uploadKnowledgeFile(f);
+        setAttachedDocs((prev) => [...prev, res.document]);
+      }
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : 'Document ingestion failed.');
+    } finally {
+      setDocUploading(false);
+    }
+  };
+
+  const handleDocChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files) {
+      await ingestFiles(e.target.files);
+    }
+    e.target.value = '';
+  };
+
   const agentsReady = telemetry?.agents?.length ?? 4;
   const ramPct =
     telemetry?.ram?.percent != null ? `${Math.round(telemetry.ram.percent)}%` : '34%';
@@ -117,7 +181,7 @@ export const CompanionView: React.FC<CompanionViewProps> = ({
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-gutter-md lg:h-[calc(100vh-5.5rem)] max-w-[1600px] mx-auto">
       {/* Left 5 Columns: Full-Height Avatar Stage + Voice Controls + Quick Actions */}
       <div className="lg:col-span-5 flex flex-col gap-gutter-md min-h-0 h-full">
-        <div className="glass-card rounded-2xl overflow-hidden flex-1 flex flex-col relative border border-white/[0.07] min-h-[460px]">
+        <div className="glass-card rounded-2xl overflow-hidden flex-1 flex flex-col relative border border-white/[0.07] min-h-[430px]">
           {/* Top Stage Overlay Bar */}
           <div className="absolute top-3 left-3 right-3 z-10 flex items-center justify-between">
             <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-dark-background/75 backdrop-blur-md border border-white/[0.1] text-xs font-mono">
@@ -234,7 +298,7 @@ export const CompanionView: React.FC<CompanionViewProps> = ({
         <div className="glass-card rounded-2xl p-4 border border-white/[0.07]">
           <div className="flex items-center justify-between mb-3">
             <span className="text-xs font-mono uppercase tracking-wider text-slate-400">
-              Quick Friend &amp; Arch Actions
+              Quick Friend, Interview &amp; Arch Actions
             </span>
             <Sparkles className="w-3.5 h-3.5 text-cyan-accent" />
           </div>
@@ -253,30 +317,71 @@ export const CompanionView: React.FC<CompanionViewProps> = ({
         </div>
       </div>
 
-      {/* Right 7 Columns: Companion Conversation */}
-      <div className="lg:col-span-7 glass-card rounded-2xl border border-white/[0.07] flex flex-col h-[640px] lg:h-auto lg:min-h-[600px] overflow-hidden">
-        {/* Conversation Header */}
-        <div className="px-5 py-3.5 border-b border-white/[0.06] flex items-center justify-between bg-dark-surface-container-low/40">
+      {/* Right 7 Columns: ChatGPT-Style Dual-Mode + PDF/Image RAG Conversation */}
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          setIsDragging(true);
+        }}
+        onDragLeave={() => setIsDragging(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setIsDragging(false);
+          if (e.dataTransfer.files?.length) {
+            void ingestFiles(e.dataTransfer.files);
+          }
+        }}
+        className={`lg:col-span-7 glass-card rounded-2xl border flex flex-col h-[640px] lg:h-auto lg:min-h-[600px] overflow-hidden relative transition-colors ${
+          isDragging ? 'border-cyan-accent bg-cyan-accent/5' : 'border-white/[0.07]'
+        }`}
+      >
+        {/* Conversation Header + ChatGPT Persona Switcher */}
+        <div className="px-5 py-3 border-b border-white/[0.06] flex flex-wrap items-center justify-between gap-2 bg-dark-surface-container-low/40">
           <div>
-            <h2 className="text-sm font-semibold text-white">Companion Conversation</h2>
+            <h2 className="text-sm font-semibold text-white">
+              Companion &amp; Knowledge Studio
+            </h2>
             <p className="text-[11px] font-mono text-slate-400">
-              Local-first Supervisor • Wake-word &amp; Multi-Agent Swarm
+              PostgreSQL pgvector RAG • PDF/Image OCR • Quick Web Search
             </p>
           </div>
-          <span
-            className={`px-2.5 py-1 rounded-full text-[11px] font-mono border ${
-              isConnected
-                ? 'bg-emerald-status/10 text-emerald-status border-emerald-status/30'
-                : 'bg-amber-status/10 text-amber-status border-amber-status/30'
-            }`}
-          >
-            {isConnected ? 'WS CONNECTED' : 'HTTP MODE'}
-          </span>
+
+          <div className="flex items-center gap-2">
+            {/* Auto / Companion / Deep Expert Selector */}
+            <div className="inline-flex items-center p-0.5 rounded-lg bg-dark-background/80 border border-white/[0.08] text-[11px] font-mono">
+              {(['auto', 'companion', 'expert'] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => setAssistantMode(m)}
+                  className={`px-2.5 py-1 rounded-md transition-colors capitalize ${
+                    assistantMode === m
+                      ? m === 'expert'
+                        ? 'bg-violet-accent/25 text-violet-accent'
+                        : 'bg-cyan-accent/20 text-cyan-accent'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {m === 'expert' ? 'Deep / Interview' : m}
+                </button>
+              ))}
+            </div>
+
+            <span
+              className={`px-2.5 py-1 rounded-full text-[11px] font-mono border ${
+                isConnected
+                  ? 'bg-emerald-status/10 text-emerald-status border-emerald-status/30'
+                  : 'bg-amber-status/10 text-amber-status border-amber-status/30'
+              }`}
+            >
+              {isConnected ? 'WS CONNECTED' : 'HTTP MODE'}
+            </span>
+          </div>
         </div>
 
         {/* Inline 3-Stat Telemetry Strip */}
-        <div className="px-5 pt-4">
-          <div className="grid grid-cols-3 gap-2.5 p-3 rounded-xl bg-dark-surface-container-low/80 border border-white/[0.06]">
+        <div className="px-5 pt-3.5">
+          <div className="grid grid-cols-3 gap-2.5 p-2.5 rounded-xl bg-dark-surface-container-low/80 border border-white/[0.06]">
             <div className="text-center">
               <div className="text-[10px] font-mono text-slate-400 uppercase">Agents Ready</div>
               <div className="text-sm font-semibold text-cyan-accent mt-0.5 flex items-center justify-center gap-1">
@@ -332,13 +437,13 @@ export const CompanionView: React.FC<CompanionViewProps> = ({
         {/* Messages Stream */}
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-3">
           {messages.length === 0 ? (
-            <div className="h-full flex flex-col items-center justify-center text-center px-6 py-10">
+            <div className="h-full flex flex-col items-center justify-center text-center px-6 py-8">
               <div className="w-12 h-12 rounded-2xl bg-cyan-accent/10 border border-cyan-accent/30 flex items-center justify-center mb-3">
                 <Sparkles className="w-6 h-6 text-cyan-accent" />
               </div>
               <p className="text-sm font-medium text-white">Hey! I’m Nyx.</p>
-              <p className="text-xs text-slate-400 mt-1 max-w-sm leading-relaxed">
-                Say “Hey Nyx” to boot the multi-agent swarm, or ask me to check Arch Linux updates, scan jobs, or recall memory.
+              <p className="text-xs text-slate-400 mt-1 max-w-md leading-relaxed">
+                Chat casually like a friend, or attach a <span className="text-cyan-accent">PDF / Image / Resume</span> below to index into local <span className="text-violet-accent">PostgreSQL pgvector</span> and get ChatGPT-style interview answers &amp; quick web search.
               </p>
             </div>
           ) : (
@@ -350,13 +455,18 @@ export const CompanionView: React.FC<CompanionViewProps> = ({
                   className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}
                 >
                   <div
-                    className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed border ${
+                    className={`max-w-[88%] rounded-2xl px-4 py-3 text-sm border ${
                       isUser
                         ? 'bg-cyan-accent/15 border-cyan-accent/30 text-slate-100 rounded-br-sm'
                         : 'bg-dark-surface-container-low/90 border-white/[0.06] text-slate-200 rounded-bl-sm'
                     }`}
                   >
-                    <div className="whitespace-pre-wrap">{msg.text}</div>
+                    <MarkdownMessage
+                      text={msg.text}
+                      attachments={msg.attachments}
+                      sources={msg.sources}
+                      assistantMode={msg.assistantMode}
+                    />
                     {msg.toolUsed && (
                       <div className="mt-1.5 text-[10px] font-mono text-slate-400">
                         Tool: {msg.toolUsed}
@@ -370,23 +480,133 @@ export const CompanionView: React.FC<CompanionViewProps> = ({
           <div ref={chatEndRef} />
         </div>
 
-        {/* Pill Composer */}
+        {/* Upload Error / Drag Banner */}
+        {uploadError && (
+          <div className="mx-4 mb-2 px-3 py-2 rounded-xl bg-rose-status/15 border border-rose-status/35 text-xs text-rose-status flex items-center justify-between">
+            <span>{uploadError}</span>
+            <button type="button" onClick={() => setUploadError(null)} className="ml-3 text-white">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Attached & Pinned PDF / Image Chips Preview */}
+        {(attachedDocs.length > 0 || pinnedDocs.length > 0 || docUploading) && (
+          <div className="px-4 pt-2 flex flex-wrap items-center gap-2 border-t border-white/[0.06] bg-dark-surface-container-low/30">
+            {attachedDocs.map((doc) => {
+              const imgUrl = doc.file_type === 'image' ? resolveAssetUrl(doc.asset_url) : null;
+              return (
+                <div
+                  key={doc.id}
+                  className="inline-flex items-center gap-2 pl-2 pr-1.5 py-1 rounded-xl bg-dark-background/90 border border-cyan-accent/35 text-xs"
+                >
+                  {imgUrl ? (
+                    <img src={imgUrl} alt={doc.filename} className="w-5 h-5 rounded object-cover" />
+                  ) : doc.file_type === 'image' ? (
+                    <ImageIcon className="w-3.5 h-3.5 text-cyan-accent" />
+                  ) : (
+                    <FileText className="w-3.5 h-3.5 text-violet-accent" />
+                  )}
+                  <span className="max-w-[140px] truncate text-slate-200">{doc.filename}</span>
+                  <span className="inline-flex items-center gap-0.5 text-[10px] font-mono text-emerald-status">
+                    <Database className="w-2.5 h-2.5" />
+                    {doc.chunk_count}c
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setAttachedDocs((prev) => prev.filter((d) => d.id !== doc.id))
+                    }
+                    className="p-0.5 rounded-full text-slate-400 hover:text-rose-status"
+                    title="Detach"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              );
+            })}
+            {attachedDocs.length === 0 &&
+              pinnedDocs.map((doc) => (
+                <div
+                  key={`pin-${doc.id}`}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-violet-accent/15 border border-violet-accent/30 text-[11px] font-mono text-violet-accent"
+                >
+                  <FileText className="w-3 h-3" />
+                  <span className="max-w-[150px] truncate">Active doc: {doc.filename}</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPinnedDocs((prev) => prev.filter((d) => d.id !== doc.id))
+                    }
+                    className="p-0.5 hover:text-rose-status"
+                    title="Unpin document from follow-ups"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              ))}
+            {docUploading && (
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-violet-accent/15 border border-violet-accent/35 text-xs text-violet-accent font-mono">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                Chunking &amp; embedding into pgvector...
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ChatGPT-Style Composer (Attach PDF/Image + Web Search + Prompt Input) */}
         <form
           onSubmit={handleSubmit}
           className="p-4 border-t border-white/[0.06] bg-dark-surface-container-low/40"
         >
-          <div className="flex items-center gap-2 px-3.5 py-2 rounded-full bg-dark-background/80 border border-white/[0.08] focus-within:border-cyan-accent/50 transition-colors">
+          <input
+            ref={docInputRef}
+            type="file"
+            multiple
+            accept=".pdf,.txt,.md,.markdown,.csv,.json,.yaml,.yml,.py,.ts,.tsx,.js,.jsx,.html,.css,.log,.sql,image/*"
+            className="hidden"
+            onChange={handleDocChange}
+          />
+          <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-dark-background/85 border border-white/[0.08] focus-within:border-cyan-accent/50 transition-colors">
+            <button
+              type="button"
+              onClick={() => docInputRef.current?.click()}
+              disabled={docUploading}
+              className="p-2 rounded-full text-slate-400 hover:text-cyan-accent hover:bg-white/[0.06] transition-colors shrink-0"
+              title="Upload PDF, Image, or Document to PostgreSQL pgvector"
+            >
+              <Paperclip className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setUseWebSearch((v) => !v)}
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full text-[11px] font-mono border transition-all shrink-0 ${
+                useWebSearch
+                  ? 'bg-cyan-accent/20 text-cyan-accent border-cyan-accent/45'
+                  : 'text-slate-400 border-transparent hover:text-slate-200 hover:bg-white/[0.05]'
+              }`}
+              title="Toggle Quick Web Search (DuckDuckGo)"
+            >
+              <Globe className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Search</span>
+            </button>
+
             <input
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Message Nyx or type /swarm, /job, /arch..."
-              className="flex-1 bg-transparent border-none outline-none focus:ring-0 text-sm text-slate-100 placeholder-slate-500"
+              placeholder={
+                attachedDocs.length > 0
+                  ? 'Ask about your uploaded PDF / image...'
+                  : 'Message Nyx, ask interview questions, or drop PDF/image...'
+              }
+              className="flex-1 bg-transparent border-none outline-none focus:ring-0 text-sm text-slate-100 placeholder-slate-500 px-1"
             />
             <button
               type="submit"
-              disabled={!input.trim()}
-              className="p-2 rounded-full bg-cyan-accent text-dark-background hover:opacity-90 disabled:opacity-35 transition-opacity"
+              disabled={!input.trim() && attachedDocs.length === 0}
+              className="p-2 rounded-full bg-cyan-accent text-dark-background hover:opacity-90 disabled:opacity-35 transition-opacity shrink-0"
               title="Send message"
             >
               <Send className="w-4 h-4" />

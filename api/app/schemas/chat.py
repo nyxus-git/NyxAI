@@ -49,6 +49,18 @@ class ChatRequest(BaseModel):
         default=True,
         description="When True in agent mode, allowlisted confirmation tools (e.g. open_application) run automatically.",
     )
+    assistant_mode: Literal["auto", "companion", "expert"] = Field(
+        default="auto",
+        description="Response style: 'auto' switches dynamically between casual Companion and ChatGPT Expert/RAG mode.",
+    )
+    document_ids: list[str] = Field(
+        default_factory=list,
+        description="Optional list of uploaded knowledge document UUIDs to retrieve evidence from.",
+    )
+    use_web_search: bool = Field(
+        default=False,
+        description="When True, runs headless quick search and injects live web snippets into context.",
+    )
 
     model_config = {
         "json_schema_extra": {
@@ -139,6 +151,14 @@ class ChatResponse(BaseModel):
     emotion: str = Field(
         default="idle",
         description="Suggested avatar emotional state for the response.",
+    )
+    assistant_mode: str = Field(
+        default="companion",
+        description="Resolved persona mode ('companion' or 'expert').",
+    )
+    sources: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="Retrieved PDF/image/web citations supporting this answer.",
     )
 
     model_config = {

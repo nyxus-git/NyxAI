@@ -10,7 +10,7 @@ import {
 import { SettingsStudioView } from './components/stitch/SettingsStudioView';
 import { StitchShell } from './components/stitch/StitchShell';
 import { SystemCommsView } from './components/stitch/SystemCommsView';
-import { useVoiceWebSocket } from './hooks/useVoiceWebSocket';
+import { SendTextOptions, useVoiceWebSocket } from './hooks/useVoiceWebSocket';
 import {
   approveJob,
   fetchAvatarConfig,
@@ -106,6 +106,7 @@ export function App() {
     endVoiceSession,
     sendCurrentVoiceTurn,
     interruptSpeaking,
+    stopAll,
     sendTextMessage,
     approvePendingAction,
     dismissPendingAction,
@@ -281,22 +282,23 @@ export function App() {
   };
 
   const handleStopAll = () => {
-    interruptSpeaking();
-    if (voiceSessionActive) endVoiceSession();
+    stopAll();
+    bootTimersRef.current.forEach((t) => window.clearTimeout(t));
+    bootTimersRef.current = [];
     setAgentStates({
-      planner: 'active',
+      planner: 'standby',
       arch_shell: 'standby',
       job_browser: 'standby',
       memory_sync: 'standby',
     });
-    appendLog('SYSTEM', 'text-rose-status', 'Emergency Stop All triggered — speech & active tasks halted.');
+    appendLog('SYSTEM', 'text-rose-status', 'Stop All triggered — backend turns cancelled & voice muted.');
   };
 
-  const handleSendMessage = (text: string) => {
+  const handleSendMessage = (text: string, opts?: SendTextOptions) => {
     if (/hey\s+nyx|wake\s+up\s+nyx|\/swarm/i.test(text)) {
       runAgentBootSequence(`Command "${text}"`);
     }
-    sendTextMessage(text);
+    sendTextMessage(text, opts);
   };
 
   const handleUploadPhoto = async (file: File) => {
@@ -328,6 +330,12 @@ export function App() {
         setJobsLoading(false);
       }
       sendTextMessage(promptText);
+      return;
+    }
+
+    if (action === 'interview_prep') {
+      runAgentBootSequence('Interview Coach & pgvector RAG ready');
+      sendTextMessage(promptText, { assistantMode: 'expert' });
       return;
     }
 

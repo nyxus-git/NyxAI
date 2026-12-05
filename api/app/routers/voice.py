@@ -166,90 +166,53 @@ async def voice_ask(request: Request, body: VoiceAudioMessage) -> dict[str, Any]
     return turn
 
 
+_ACTIVE_TURN_TASKS: set[asyncio.Task[Any]] = set()
+
+
+async def cancel_all_voice_turns() -> int:
+    """Cancel all in-flight WebSocket voice turns across connected clients."""
+    cancelled = 0
+    for task in list(_ACTIVE_TURN_TASKS):
+        if not task.done():
+            task.cancel()
+            cancelled += 1
+    try:
+        from voice.tts.speaker import cancel_current_playback
+        cancel_current_playback()
+    except Exception:
+        pass
+    return cancelled
+
+
 @router.websocket("/voice")
 async def voice_websocket(websocket: WebSocket) -> None:
     """
     WebSocket endpoint for real-time voice conversation with NyxAI.
 
     Protocol:
-      Client → Server: { "type": "audio", "data": "<base64>", "mode": "agent" }
-      Server → Client: (multiple events as the pipeline progresses)
-
-    Connection lifecycle:
-      - Client connects → Server accepts
-      - Client sends audio → Server processes → Server responds
-      - Repeat until client disconnects
-
-    Avatar state events sent: thinking → [response + audio] → speaking → idle
+      - Client sends: { "type": "audio", "data": "<base64>", "mode": "agent" }
+      - Client sends: { "type": "stop" } (cancels active turn immediately)
+      - Client sends: { "type": "ping" } -> Server replies { "type": "pong" }
+      - Server sends: thinking -> transcript -> assistant_text -> response -> speaking/idle
     """
     await websocket.accept()
     client_id = str(uuid.uuid4())[:8]
     logger.info("voice_ws_connected", client_id=client_id)
 
-    # Get services from app state
     chat_service = websocket.app.state.chat_service
     transcriber = getattr(websocket.app.state, "transcriber", None)
     tts_speaker = getattr(websocket.app.state, "tts_speaker", None)
 
-    # Track conversation_id across turns
     conversation_id: uuid.UUID | None = None
+    current_turn_task: asyncio.Task[Any] | None = None
 
-    try:
-        # Signal ready
-        await _send(websocket, VoiceIdleMessage().model_dump())
-
-        while True:
-            raw = await websocket.receive_text()
-
-            try:
-                message = json.loads(raw)
-            except json.JSONDecodeError:
-                await _send(
-                    websocket,
-                    VoiceErrorMessage(
-                        message="Invalid JSON received.",
-                        code="invalid_json",
-                    ).model_dump(),
-                )
-                continue
-
-            msg_type = message.get("type", "")
-
-            # ── Ping / keep-alive
-            if msg_type == "ping":
-                await _send(websocket, {"type": "pong"})
-                continue
-
-            # ── Audio message — main pipeline
-            if msg_type != "audio":
-                await _send(
-                    websocket,
-                    VoiceErrorMessage(
-                        message=f"Unknown message type: '{msg_type}'",
-                        code="unknown_type",
-                    ).model_dump(),
-                )
-                continue
-
-            # Decode base64 audio
-            try:
-                audio_b64 = message.get("data", "")
-                audio_bytes = base64.b64decode(audio_b64)
-            except Exception as e:
-                await _send(
-                    websocket,
-                    VoiceErrorMessage(
-                        message=f"Failed to decode audio: {e}",
-                        code="decode_error",
-                    ).model_dump(),
-                )
-                continue
-
+    async def _process_audio_turn(message: dict[str, Any], audio_bytes: bytes) -> None:
+        nonlocal conversation_id
+        try:
             mode_str = message.get("mode", "companion")
             agent_mode = AgentMode(mode_str) if mode_str in ("companion", "agent") else AgentMode.COMPANION
             auto_approve = bool(message.get("auto_approve", False))
 
-            # Use provided conversation_id or maintain across turns
             msg_conv_id = message.get("conversation_id")
             if msg_conv_id:
                 try:
@@ -264,10 +227,8 @@ async def voice_websocket(websocket: WebSocket) -> None:
                 mode=mode_str,
             )
 
-            # Signal thinking immediately so the avatar animates during STT + LLM
             await _send(websocket, VoiceThinkingMessage().model_dump())
 
-            # ── Step 1: Transcribe
             try:
                 if transcriber is None:
                     raise RuntimeError("STT transcriber not initialized. Check server startup.")
@@ -277,7 +238,8 @@ async def voice_websocket(websocket: WebSocket) -> None:
                     None,
                     lambda: transcriber.transcribe(audio_bytes),
                 )
-
+            except asyncio.CancelledError:
+                raise
             except Exception as e:
                 logger.error("voice_ws_transcription_error", client_id=client_id, error=str(e))
                 await _send(
@@ -288,7 +250,7 @@ async def voice_websocket(websocket: WebSocket) -> None:
                     ).model_dump(),
                 )
                 await _send(websocket, VoiceIdleMessage().model_dump())
-                continue
+                return
 
             if result.is_empty:
                 logger.info("voice_ws_empty_transcript", client_id=client_id)
@@ -300,9 +262,8 @@ async def voice_websocket(websocket: WebSocket) -> None:
                     ).model_dump(),
                 )
                 await _send(websocket, VoiceIdleMessage().model_dump())
-                continue
+                return
 
-            # Send transcript to client
             await _send(
                 websocket,
                 VoiceTranscriptMessage(
@@ -312,8 +273,6 @@ async def voice_websocket(websocket: WebSocket) -> None:
                 ).model_dump(),
             )
 
-            # ── Step 2: Think (LLM/Agent)
-            # Auto-route clear desktop voice commands to Agent mode even if UI is in companion mode
             effective_mode = agent_mode
             if effective_mode == AgentMode.COMPANION:
                 from core.agent.router import DomainClassifier
@@ -328,6 +287,8 @@ async def voice_websocket(websocket: WebSocket) -> None:
                     auto_approve=auto_approve,
                     voice_mode=True,
                 )
+            except asyncio.CancelledError:
+                raise
             except Exception as e:
                 logger.error("voice_ws_chat_error", client_id=client_id, error=str(e))
                 await _send(
@@ -338,7 +299,7 @@ async def voice_websocket(websocket: WebSocket) -> None:
                     ).model_dump(),
                 )
                 await _send(websocket, VoiceIdleMessage().model_dump())
-                continue
+                return
 
             emotion = detect_response_emotion(
                 response_text,
@@ -346,7 +307,6 @@ async def voice_websocket(websocket: WebSocket) -> None:
                 tool_result=tool_result,
             )
 
-            # ── Step 3a: Push text & emotion immediately before TTS synthesis so UI updates instantly
             await _send(
                 websocket,
                 {
@@ -359,7 +319,6 @@ async def voice_websocket(websocket: WebSocket) -> None:
                 },
             )
 
-            # ── Step 3b: Synthesize response audio & lip-sync visemes (bounded timeout so TTS never hangs turn)
             audio_out_b64 = ""
             visemes: list[dict[str, Any]] = []
             voice_override = message.get("voice")
@@ -376,16 +335,15 @@ async def voice_websocket(websocket: WebSocket) -> None:
                     timeout=8.0,
                 )
                 audio_out_b64 = audio_out_b64 or ""
-
+            except asyncio.CancelledError:
+                raise
             except asyncio.TimeoutError:
                 logger.warning("voice_ws_tts_timeout", client_id=client_id)
                 audio_out_b64 = ""
             except Exception as e:
                 logger.error("voice_ws_tts_error", client_id=client_id, error=str(e))
-                # Send response text even if TTS fails — graceful degradation
                 audio_out_b64 = ""
 
-            # ── Step 4: Send response (client handles speaking -> idle on audio end)
             await _send(
                 websocket,
                 VoiceResponseMessage(
@@ -411,11 +369,84 @@ async def voice_websocket(websocket: WebSocket) -> None:
                 response_preview=response_text[:60],
                 tool_used=tool_used,
             )
+        except asyncio.CancelledError:
+            logger.info("voice_ws_turn_cancelled", client_id=client_id)
+            raise
+
+    try:
+        await _send(websocket, VoiceIdleMessage().model_dump())
+
+        while True:
+            raw = await websocket.receive_text()
+
+            try:
+                message = json.loads(raw)
+            except json.JSONDecodeError:
+                await _send(
+                    websocket,
+                    VoiceErrorMessage(
+                        message="Invalid JSON received.",
+                        code="invalid_json",
+                    ).model_dump(),
+                )
+                continue
+
+            msg_type = message.get("type", "")
+
+            if msg_type == "ping":
+                await _send(websocket, {"type": "pong"})
+                continue
+
+            if msg_type == "stop":
+                if current_turn_task and not current_turn_task.done():
+                    current_turn_task.cancel()
+                try:
+                    from voice.tts.speaker import cancel_current_playback
+                    cancel_current_playback()
+                except Exception:
+                    pass
+                await _send(websocket, VoiceIdleMessage().model_dump())
+                continue
+
+            if msg_type != "audio":
+                await _send(
+                    websocket,
+                    VoiceErrorMessage(
+                        message=f"Unknown message type: '{msg_type}'",
+                        code="unknown_type",
+                    ).model_dump(),
+                )
+                continue
+
+            try:
+                audio_b64 = message.get("data", "")
+                audio_bytes = base64.b64decode(audio_b64)
+            except Exception as e:
+                await _send(
+                    websocket,
+                    VoiceErrorMessage(
+                        message=f"Failed to decode audio: {e}",
+                        code="decode_error",
+                    ).model_dump(),
+                )
+                continue
+
+            if current_turn_task and not current_turn_task.done():
+                current_turn_task.cancel()
+
+            task = asyncio.create_task(_process_audio_turn(message, audio_bytes))
+            current_turn_task = task
+            _ACTIVE_TURN_TASKS.add(task)
+            task.add_done_callback(_ACTIVE_TURN_TASKS.discard)
 
     except WebSocketDisconnect:
         logger.info("voice_ws_disconnected", client_id=client_id)
+        if current_turn_task and not current_turn_task.done():
+            current_turn_task.cancel()
     except Exception as e:
         logger.exception("voice_ws_unexpected_error", client_id=client_id, error=str(e))
+        if current_turn_task and not current_turn_task.done():
+            current_turn_task.cancel()
         try:
             await _send(
                 websocket,

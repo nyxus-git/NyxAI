@@ -78,6 +78,8 @@ class ChatService:
         mode: AgentMode = AgentMode.COMPANION,
         auto_approve: bool = False,
         voice_mode: bool = False,
+        expert_context: str = "",
+        is_expert: bool = False,
     ) -> tuple[str, uuid.UUID, str | None, dict | None]:
         """
         Process a user message and return NyxAI's response.
@@ -119,7 +121,7 @@ class ChatService:
         )
 
         # ── Route to the correct handler
-        if mode == AgentMode.AGENT and self._agent is not None:
+        if mode == AgentMode.AGENT and self._agent is not None and not is_expert:
             response_text, tool_used, tool_result = await self._handle_agent(
                 message=message,
                 conv_key=conv_key,
@@ -137,63 +139,63 @@ class ChatService:
                 message=message,
                 conv_key=conv_key,
                 voice_mode=voice_mode,
+                expert_context=expert_context,
+                is_expert=is_expert,
             )
 
         return response_text, conversation_id, tool_used, tool_result
 
-    async def _build_system_message(self, query: str, voice_mode: bool = False) -> Message:
+    async def _build_system_message(
+        self,
+        query: str,
+        voice_mode: bool = False,
+        is_expert: bool = False,
+        extra_context: str = "",
+    ) -> Message:
         """
-        Build the system message with long-term memory context injected.
-
-        The base system prompt is extended with:
-          - Long-term memories (user facts + preferences)
-          - Semantically relevant memories (if semantic memory is enabled)
-
-        Args:
-            query: Current user message (used for semantic search context).
-            voice_mode: Use compact prompt and concise spoken-response hint when True.
-
-        Returns:
-            A Message object with role=SYSTEM.
+        Build the system message with long-term memory and optional RAG/Web context injected.
         """
-        base_prompt = get_system_prompt(compact=voice_mode)
-        if voice_mode:
+        base_prompt = get_system_prompt(compact=voice_mode and not is_expert, expert=is_expert)
+        if voice_mode and not is_expert:
             base_prompt += "\nReply concisely in 1-2 short natural spoken sentences unless asked for detail."
 
-        base_prompt += (
-            "\n\n## LANGUAGE RULE\n"
-            "- Always reply ONLY in clear, natural conversational English."
-        )
+        if not is_expert:
+            base_prompt += (
+                "\n\n## LANGUAGE RULE\n"
+                "- Always reply ONLY in clear, natural conversational English."
+            )
 
         memory_context = await self._memory.build_system_prompt_context(query=query)
 
-        if memory_context:
-            full_prompt = f"{base_prompt}\n\n{memory_context}"
-        else:
-            full_prompt = base_prompt
+        sections = [base_prompt]
+        if isinstance(memory_context, str) and memory_context:
+            sections.append(memory_context)
+        if extra_context:
+            sections.append(extra_context)
 
-        return Message(role=MessageRole.SYSTEM, content=full_prompt)
+        return Message(role=MessageRole.SYSTEM, content="\n\n".join(sections))
 
     async def _handle_companion(
         self,
         message: str,
         conv_key: str,
         voice_mode: bool = False,
+        expert_context: str = "",
+        is_expert: bool = False,
     ) -> tuple[str, None, None]:
         """
-        Handle a companion mode request — pure LLM conversation, no tools.
-
-        Retrieves persistent history from SQLite, injects memory context
-        into the system prompt, calls LLM, then persists the new turn.
-
-        Returns:
-            (response_text, None, None) — no tool used in companion mode.
+        Handle a companion or ChatGPT Expert/RAG request — structured deep answers or casual chat.
         """
         # Retrieve persistent history from SQLite (keep recent 8 messages for fast, accurate context)
         history = (await self._memory.short_term.get_history(conv_key))[-8:]
 
-        # Build memory-aware system message
-        system_message = await self._build_system_message(query=message, voice_mode=voice_mode)
+        # Build memory-aware + RAG-aware system message
+        system_message = await self._build_system_message(
+            query=message,
+            voice_mode=voice_mode,
+            is_expert=is_expert,
+            extra_context=expert_context,
+        )
         user_message = Message(role=MessageRole.USER, content=message)
         messages_to_send = [system_message] + history + [user_message]
 
@@ -202,11 +204,13 @@ class ChatService:
             conversation_id=conv_key,
             total_messages=len(messages_to_send),
             history_length=len(history),
+            is_expert=is_expert,
         )
 
         llm_response = await self._llm.chat(
             messages_to_send,
-            max_tokens=120 if voice_mode else None,
+            temperature=0.35 if is_expert else 0.7,
+            max_tokens=700 if is_expert else (120 if voice_mode else None),
         )
 
         from core.brain.language import detect_response_language, normalize_response_text
