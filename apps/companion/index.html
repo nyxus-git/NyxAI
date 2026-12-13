@@ -1,97 +1,12 @@
 <!DOCTYPE html>
-<html lang="en" class="dark">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>NyxAI — Mission Control</title>
-    <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
-    <script id="tailwind-config">
-      globalThis.tailwind = globalThis.tailwind || {};
-      globalThis.tailwind.config = {
-        darkMode: 'class',
-        theme: {
-          extend: {
-            colors: {
-              'cyan-accent': '#22D3EE',
-              'violet-accent': '#8B5CF6',
-              'emerald-status': '#10B981',
-              'emerald-container': '#064E3B',
-              'amber-status': '#F59E0B',
-              'amber-container': '#451A03',
-              'rose-status': '#F43F5E',
-              'rose-container': '#4C0519',
-              'dark-primary': '#22D3EE',
-              'dark-on-primary': '#042F3E',
-              'dark-primary-container': '#0891B2',
-              'dark-secondary': '#8B5CF6',
-              'dark-on-secondary': '#0F0F0F',
-              'dark-secondary-container': '#4C1D95',
-              'dark-on-secondary-container': '#EDE9FE',
-              'dark-error': '#F43F5E',
-              'dark-on-error': '#1E1E1E',
-              'dark-background': '#07090F',
-              'dark-on-background': '#F1F5F9',
-              'dark-surface': '#0B0F1A',
-              'dark-surface-container-low': '#0F172A',
-              'dark-surface-container': '#131C31',
-              'dark-surface-container-high': '#1B2640',
-              'dark-surface-container-highest': '#243252',
-              'dark-on-surface': '#F1F5F9',
-              'dark-on-surface-variant': '#94A3B8',
-              'dark-outline': '#64748B',
-              'dark-outline-variant': '#26334D',
-            },
-            borderRadius: {
-              sm: '6px',
-              DEFAULT: '10px',
-              md: '12px',
-              lg: '16px',
-              xl: '20px',
-              full: '9999px',
-            },
-            spacing: {
-              'gutter-xs': '4px',
-              'gutter-sm': '8px',
-              'gutter-md': '16px',
-              'gutter-lg': '24px',
-              'gutter-xl': '32px',
-              'page-margin': '20px',
-            },
-            fontFamily: {
-              display: ['"Inter"', 'sans-serif'],
-              headline: ['"Inter"', 'sans-serif'],
-              title: ['"Inter"', 'sans-serif'],
-              body: ['"Inter"', 'sans-serif'],
-              label: ['"Inter"', 'sans-serif'],
-              mono: ['"JetBrains Mono"', 'monospace'],
-            },
-            fontSize: {
-              'display-lg': ['36px', { lineHeight: '42px', letterSpacing: '-0.5px', fontWeight: '700' }],
-              'headline-md': ['20px', { lineHeight: '26px', letterSpacing: '-0.2px', fontWeight: '600' }],
-              'title-md': ['15px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '600' }],
-              'body-md': ['14px', { lineHeight: '21px', letterSpacing: '0px', fontWeight: '400' }],
-              'body-sm': ['13px', { lineHeight: '19px', letterSpacing: '0px', fontWeight: '400' }],
-              'label-lg': ['13px', { lineHeight: '18px', letterSpacing: '0.1px', fontWeight: '600' }],
-              'label-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.1px', fontWeight: '500' }],
-              'mono-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
-            },
-            transitionDuration: {
-              'state-change': '150ms',
-              'surface-enter': '220ms',
-            },
-          },
-        },
-      };
-    </script>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
-      rel="stylesheet"
-    />
+    <title>NyxAI — My Nixie</title>
   </head>
-  <body class="bg-dark-background text-dark-on-background font-body antialiased ambient-glow selection:bg-cyan-accent/30 selection:text-dark-on-surface">
+  <body>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
