@@ -220,8 +220,8 @@ class WhisperTranscriber(STTProvider):
         self._model_name = model
         self._device = device
         self._compute_type = compute_type
-        self._language = "en" if language in ("auto", "", None) else language
-        self._initial_prompt = initial_prompt if initial_prompt is not None else DEFAULT_ENGLISH_PROMPT
+        self._language = None if language in ("auto", "", None) else language
+        self._initial_prompt = initial_prompt
         self._model: Any = None  # Lazy-loaded on first call
 
         logger.info(
@@ -381,9 +381,19 @@ class WhisperTranscriber(STTProvider):
             raise RuntimeError("Whisper model failed to load")
 
         audio_float32, actual_rate = self._audio_bytes_to_numpy(audio_bytes, sample_rate)
+        if actual_rate > 0 and actual_rate != 16000 and len(audio_float32) > 1:
+            target_len = max(1, round(len(audio_float32) * 16000 / actual_rate))
+            src_idx = np.linspace(0.0, len(audio_float32) - 1, target_len, dtype=np.float32)
+            audio_float32 = np.interp(
+                src_idx,
+                np.arange(len(audio_float32), dtype=np.float32),
+                audio_float32,
+            ).astype(np.float32)
+            actual_rate = 16000
+
         duration = len(audio_float32) / max(actual_rate, 1)
 
-        # Measure raw signal BEFORE any gain normalization so background noise
+        # Measure raw signal BEFORE any gain normalization or padding so background noise
         # does not get amplified into Whisper silence hallucinations.
         raw_rms = (
             float(np.sqrt(np.mean(np.square(audio_float32))))
@@ -414,37 +424,51 @@ class WhisperTranscriber(STTProvider):
 
         audio_rms = float(np.sqrt(np.mean(np.square(audio_float32))))
 
+        # Pad short boundaries with 250ms silence so crisp single words ("hi", "yes")
+        # are never truncated or distorted at frame edges.
+        pad_samples = int(0.25 * max(actual_rate, 16000))
+        model_audio = np.pad(audio_float32, (pad_samples, pad_samples), mode="constant")
+        is_clear_speech = raw_rms >= 0.015 or raw_peak >= 0.08
+        prefer_vad = duration > 2.5
+
         logger.debug(
             "whisper_transcribing",
             audio_duration_s=round(duration, 2),
             raw_rms=round(raw_rms, 4),
             rms=round(audio_rms, 4),
             device=self._device,
+            prefer_vad=prefer_vad,
         )
 
         def _run_model(use_vad: bool) -> tuple[list[TranscriptionSegment], list[str], Any]:
             kwargs: dict[str, Any] = {
                 "language": self._language,
-                "beam_size": 2,
+                "beam_size": 5,
                 "condition_on_previous_text": False,
-                "initial_prompt": self._initial_prompt,
                 "vad_filter": use_vad,
             }
+            if self._initial_prompt:
+                kwargs["initial_prompt"] = self._initial_prompt
             if use_vad:
-                kwargs["vad_parameters"] = dict(
-                    threshold=0.28,
-                    min_speech_duration_ms=100,
-                    min_silence_duration_ms=350,
-                    speech_pad_ms=350,
-                )
-            segs_iter, info_obj = self._model.transcribe(audio_float32, **kwargs)
+                kwargs["vad_parameters"] = {
+                    "threshold": 0.28,
+                    "min_speech_duration_ms": 100,
+                    "min_silence_duration_ms": 350,
+                    "speech_pad_ms": 350,
+                }
+            segs_iter, info_obj = self._model.transcribe(model_audio, **kwargs)
             segs: list[TranscriptionSegment] = []
             parts: list[str] = []
+            no_speech_limit = 0.80 if is_clear_speech else 0.60
             for seg in segs_iter:
                 no_speech = getattr(seg, "no_speech_prob", 0.0)
                 avg_logprob = getattr(seg, "avg_logprob", 0.0)
                 compression_ratio = getattr(seg, "compression_ratio", 0.0)
-                if no_speech > 0.60 or (no_speech > 0.40 and avg_logprob < -0.95) or compression_ratio > 2.4:
+                if (
+                    no_speech > no_speech_limit
+                    or (not is_clear_speech and no_speech > 0.40 and avg_logprob < -0.95)
+                    or compression_ratio > 2.4
+                ):
                     continue
                 text_seg = seg.text.strip()
                 segs.append(TranscriptionSegment(start=seg.start, end=seg.end, text=text_seg))
@@ -453,9 +477,14 @@ class WhisperTranscriber(STTProvider):
             return segs, parts, info_obj
 
         try:
-            segments, full_text_parts, info = _run_model(use_vad=True)
-            # Only retry without VAD if raw (un-amplified) audio clearly contained real speech energy
-            if not full_text_parts and (raw_rms > 0.008 or raw_peak > 0.05) and duration >= 0.35:
+            segments, full_text_parts, info = _run_model(use_vad=prefer_vad)
+            # Retry without VAD if Silero clipped a longer clip that clearly had speech energy
+            if (
+                prefer_vad
+                and not full_text_parts
+                and (raw_rms > 0.008 or raw_peak > 0.05)
+                and duration >= 0.35
+            ):
                 logger.info(
                     "whisper_vad_empty_retrying_without_vad",
                     raw_rms=round(raw_rms, 4),
@@ -478,8 +507,8 @@ class WhisperTranscriber(STTProvider):
                     device="cpu",
                     compute_type="int8",
                 )
-                segments, full_text_parts, info = _run_model(use_vad=True)
-                if not full_text_parts and (raw_rms > 0.008 or raw_peak > 0.05) and duration >= 0.25:
+                segments, full_text_parts, info = _run_model(use_vad=prefer_vad)
+                if prefer_vad and not full_text_parts and (raw_rms > 0.008 or raw_peak > 0.05) and duration >= 0.25:
                     segments, full_text_parts, info = _run_model(use_vad=False)
             else:
                 raise

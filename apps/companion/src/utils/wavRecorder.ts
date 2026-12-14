@@ -25,16 +25,44 @@ export function downsampleTo16k(chunks: Float32Array[], inputRate: number): Floa
   const outputLength = Math.max(1, Math.round(totalLength / ratio));
   const result = new Float32Array(outputLength);
 
-  for (let i = 0; i < outputLength; i++) {
-    const start = Math.floor(i * ratio);
-    const end = Math.min(totalLength, Math.floor((i + 1) * ratio));
-    let sum = 0;
-    let count = 0;
-    for (let j = start; j < end; j++) {
-      sum += merged[j];
-      count++;
+  // Integer downsample ratios (e.g. 48kHz -> 16kHz): exact uniform boxcar average.
+  // Fractional ratios (e.g. 44.1kHz -> 16kHz): anti-aliased linear interpolation across window.
+  if (Number.isInteger(ratio)) {
+    const step = ratio;
+    for (let i = 0; i < outputLength; i++) {
+      const start = i * step;
+      const end = Math.min(totalLength, start + step);
+      let sum = 0;
+      let count = 0;
+      for (let j = start; j < end; j++) {
+        sum += merged[j];
+        count++;
+      }
+      result[i] = count > 0 ? sum / count : 0;
     }
-    result[i] = count > 0 ? sum / count : merged[Math.min(start, totalLength - 1)];
+    return result;
+  }
+
+  for (let i = 0; i < outputLength; i++) {
+    const center = i * ratio;
+    const left = Math.max(0, Math.floor(center - ratio * 0.5));
+    const right = Math.min(totalLength - 1, Math.ceil(center + ratio * 0.5));
+    let weightedSum = 0;
+    let weightTotal = 0;
+    const halfSpan = Math.max(1, ratio * 0.5);
+    for (let j = left; j <= right; j++) {
+      const weight = Math.max(0, 1 - Math.abs(j - center) / halfSpan);
+      if (weight > 0) {
+        weightedSum += merged[j] * weight;
+        weightTotal += weight;
+      }
+    }
+    if (weightTotal > 0) {
+      result[i] = weightedSum / weightTotal;
+    } else {
+      const idx = Math.min(totalLength - 1, Math.floor(center));
+      result[i] = merged[idx];
+    }
   }
   return result;
 }
@@ -88,7 +116,7 @@ export function encodeWav16kBase64(chunks: Float32Array[], inputRate: number): {
   }
 
   return {
-    base64: window.btoa(binary),
+    base64: globalThis.btoa(binary),
     durationSec: numSamples / TARGET_SAMPLE_RATE,
     peak,
   };

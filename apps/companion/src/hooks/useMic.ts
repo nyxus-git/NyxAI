@@ -135,7 +135,7 @@ export function useMic({
     if (
       encoded.durationSec < 0.25 ||
       encoded.peak < 0.012 ||
-      (speechFrames > 0 && maxSpeechRms < 0.008)
+      (speechFrames > 0 && maxSpeechRms < 0.0065)
     ) {
       if (onEmptyCaptureRef.current) {
         onEmptyCaptureRef.current();
@@ -188,6 +188,11 @@ export function useMic({
       muteGain.gain.value = 0;
       gainRef.current = muteGain;
 
+      // Sample-accurate pre-roll (~500ms) so AudioWorklet (128-sample frames) and
+      // ScriptProcessorNode (4096-sample frames) both keep leading consonants intact.
+      const maxPreRollSamples = Math.max(1600, Math.round(ctx.sampleRate * 0.5));
+      let bufferedSamples = 0;
+
       // Adaptive VAD state: requires sustained RMS energy to avoid triggering on clicks/fan noise
       let noiseFloor = 0.004;
       let speechStreakAt: number | null = null;
@@ -199,8 +204,12 @@ export function useMic({
       const handleChunk = (samples: Float32Array) => {
         if (!isRecordingRef.current) return;
         chunksRef.current.push(samples);
-        if (!hadSpeech && chunksRef.current.length > 10) {
-          chunksRef.current.shift();
+        bufferedSamples += samples.length;
+        while (!hadSpeech && bufferedSamples > maxPreRollSamples && chunksRef.current.length > 1) {
+          const dropped = chunksRef.current.shift();
+          if (dropped) {
+            bufferedSamples -= dropped.length;
+          }
         }
 
         let sumSq = 0;
@@ -214,7 +223,7 @@ export function useMic({
         const rms = Math.sqrt(sumSq / Math.max(samples.length, 1));
 
         const now = performance.now();
-        if (now - startedAt < 120) return;
+        if (now - startedAt < 40) return;
 
         if (!hadSpeech && rms < noiseFloor * 1.6) {
           noiseFloor = noiseFloor * 0.94 + rms * 0.06;
@@ -225,6 +234,7 @@ export function useMic({
         const speechThresh = Math.max(0.01, Math.min(0.036, noiseFloor * 2.5));
         const silenceThresh = Math.max(0.0055, Math.min(0.022, noiseFloor * 1.6));
         const isActiveSpeech = rms > speechThresh || (rms > speechThresh * 0.8 && peak > 0.045);
+        const strongAttack = rms > speechThresh * 1.8 || peak > 0.08;
 
         if (isActiveSpeech) {
           silenceStartedAt = null;
@@ -234,7 +244,8 @@ export function useMic({
           speechFramesRef.current += 1;
           if (speechStreakAt === null) {
             speechStreakAt = now;
-          } else if (!hadSpeech && now - speechStreakAt >= 90) {
+          }
+          if (!hadSpeech && (now - speechStreakAt >= 45 || strongAttack)) {
             hadSpeech = true;
             speechStartedAt = now;
           }
@@ -248,10 +259,10 @@ export function useMic({
           }
         } else {
           speechStreakAt = null;
-          if (hadSpeech && now - speechStartedAt > 420) {
+          if (hadSpeech && now - speechStartedAt > 280) {
             if (silenceStartedAt === null) {
               silenceStartedAt = now;
-            } else if (now - silenceStartedAt > 780) {
+            } else if (now - silenceStartedAt > 620) {
               stopAndSend();
             }
           }

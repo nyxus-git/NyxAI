@@ -207,6 +207,42 @@ class TestHallucinationAndSilenceGuard:
         assert res.is_empty
         assert res.text == ""
 
+    def test_short_clear_speech_resamples_pads_and_avoids_prompt_bias(self):
+        captured: dict[str, object] = {}
+
+        class FakeSeg:
+            start = 0.25
+            end = 0.65
+            text = " Hi."
+            no_speech_prob = 0.55
+            avg_logprob = -1.05
+            compression_ratio = 1.0
+
+        class FakeInfo:
+            language = "en"
+            language_probability = 0.98
+
+        class FakeModel:
+            def transcribe(self, audio, **kwargs):
+                captured["audio_len"] = len(audio)
+                captured["kwargs"] = kwargs
+                return [FakeSeg()], FakeInfo()
+
+        t = WhisperTranscriber(language="en")
+        t._model = FakeModel()
+        # 0.5s of 48kHz audio (~24000 samples) -> resampled to 8000 samples + 4000 pad on each side = 16000
+        tone_48k = 0.15 * np.sin(2 * np.pi * 220 * np.arange(24000) / 48000).astype(np.float32)
+        wav_48k = _float32_to_wav_bytes(tone_48k, sample_rate=48000)
+
+        res = t.transcribe(wav_48k)
+        assert res.text == "Hi."
+        assert captured["audio_len"] == 16000
+        kwargs = captured["kwargs"]
+        assert isinstance(kwargs, dict)
+        assert "initial_prompt" not in kwargs
+        assert kwargs["beam_size"] == 5
+        assert kwargs["vad_filter"] is False
+
 
 # TTS Language Routing Tests
 
