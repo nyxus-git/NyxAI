@@ -37,6 +37,24 @@ function normalizeVisemes(raw: unknown): VisemeTiming[] | undefined {
   return out.length > 0 ? out : undefined;
 }
 
+function parseArgsFromText(text: string): Record<string, unknown> {
+  if (!text) return {};
+  const match = /\(([^()]*=[^()]*)\)/.exec(text);
+  if (!match) return {};
+  const inner = match[1].trim();
+  const parsed: Record<string, unknown> = {};
+  const pairRe = /([a-zA-Z_][a-zA-Z0-9_]*)=(.+?)(?:,\s*(?=[a-zA-Z_][a-zA-Z0-9_]*=)|$)/g;
+  let m: RegExpExecArray | null;
+  while ((m = pairRe.exec(inner)) !== null) {
+    const key = m[1].trim();
+    const val = m[2].trim();
+    if (key && val) {
+      parsed[key] = val;
+    }
+  }
+  return parsed;
+}
+
 /**
  * Extracts display-only Tasks / Terminal / Browser / Approval UiEvents
  * from backend tool execution results (without altering any backend code).
@@ -54,7 +72,8 @@ export function adaptToolResultEvents(
 
   if (resultObj.status === 'pending_confirmation') {
     const pendingTool = asString(resultObj.tool_name, toolName);
-    const args = isRecord(resultObj.arguments) ? resultObj.arguments : {};
+    const rawArgs = isRecord(resultObj.arguments) ? resultObj.arguments : {};
+    const args = Object.keys(rawArgs).length > 0 ? rawArgs : parseArgsFromText(responseText);
     const argSummary =
       Object.keys(args).length > 0
         ? `${pendingTool}(${Object.entries(args)
@@ -72,29 +91,66 @@ export function adaptToolResultEvents(
   }
 
   const taskId = `task-${toolName}-${Date.now()}`;
-  const hasError = Boolean(resultObj.error) || (typeof resultObj.returncode === 'number' && resultObj.returncode !== 0);
+  const hasError =
+    Boolean(resultObj.error) ||
+    (typeof resultObj.returncode === 'number' && resultObj.returncode !== 0);
 
-  if (toolName === 'execute_terminal_command' || typeof resultObj.command === 'string' || typeof resultObj.stdout === 'string' || typeof resultObj.stderr === 'string') {
-    const cmd = asString(resultObj.command);
+  if (
+    toolName === 'execute_terminal_command' ||
+    toolName.startsWith('git_') ||
+    typeof resultObj.command === 'string' ||
+    typeof resultObj.stdout === 'string' ||
+    typeof resultObj.stderr === 'string' ||
+    typeof resultObj.diff === 'string'
+  ) {
+    const cmd = asString(resultObj.command) || (toolName.startsWith('git_') ? toolName.replace(/_/g, ' ') : '');
     if (cmd) {
       events.push({ type: 'terminal.line', stream: 'stdout', text: `$ ${cmd}` });
     }
-    const stdout = asString(resultObj.stdout);
-    if (stdout) {
-      for (const line of stdout.split('\n')) {
-        events.push({ type: 'terminal.line', stream: 'stdout', text: line });
+    let emittedOutput = false;
+    const emitMultiline = (text: string, stream: 'stdout' | 'stderr') => {
+      if (!text) return;
+      emittedOutput = true;
+      for (const line of text.split('\n')) {
+        events.push({ type: 'terminal.line', stream, text: line });
+      }
+    };
+
+    emitMultiline(asString(resultObj.stdout), 'stdout');
+    emitMultiline(asString(resultObj.output), 'stdout');
+    emitMultiline(asString(resultObj.diff), 'stdout');
+
+    if (Array.isArray(resultObj.commits)) {
+      for (const commit of resultObj.commits) {
+        emittedOutput = true;
+        if (typeof commit === 'string') {
+          events.push({ type: 'terminal.line', stream: 'stdout', text: commit });
+        } else if (isRecord(commit)) {
+          const hash = asString(commit.hash) || asString(commit.sha);
+          const msg = asString(commit.message) || asString(commit.subject);
+          const line = [hash.slice(0, 7), msg].filter(Boolean).join(' ');
+          if (line) {
+            events.push({ type: 'terminal.line', stream: 'stdout', text: line });
+          }
+        }
       }
     }
-    const stderr = asString(resultObj.stderr);
-    if (stderr) {
-      for (const line of stderr.split('\n')) {
-        events.push({ type: 'terminal.line', stream: 'stderr', text: line });
-      }
+
+    emitMultiline(asString(resultObj.stderr), 'stderr');
+    emitMultiline(asString(resultObj.error), 'stderr');
+
+    if (!emittedOutput && typeof resultObj.display_text === 'string') {
+      emitMultiline(resultObj.display_text, hasError ? 'stderr' : 'stdout');
     }
+
     events.push({
       type: 'task.update',
       id: taskId,
-      title: cmd ? `Terminal: ${cmd}` : `Tool: ${toolName}`,
+      title: asString(resultObj.command)
+        ? `Terminal: ${asString(resultObj.command)}`
+        : toolName.startsWith('git_')
+          ? `Git: ${toolName.replace(/^git_/, '').replace(/_/g, ' ')}`
+          : `Tool: ${toolName}`,
       status: hasError ? 'failed' : 'success',
     });
     return events;
@@ -104,16 +160,46 @@ export function adaptToolResultEvents(
     toolName === 'open_url' ||
     toolName === 'web_search' ||
     toolName === 'duckduckgo_search' ||
-    typeof resultObj.url === 'string'
+    toolName === 'deep_search' ||
+    toolName === 'read_webpage' ||
+    toolName === 'summarize_webpage' ||
+    typeof resultObj.url === 'string' ||
+    typeof resultObj.search_url === 'string' ||
+    typeof resultObj.source_url === 'string'
   ) {
-    const url = asString(resultObj.url);
-    const title = asString(resultObj.title) || asString(resultObj.query) || url || responseText || toolName;
+    const primaryUrl =
+      asString(resultObj.url) ||
+      asString(resultObj.search_url) ||
+      asString(resultObj.source_url);
+    const title =
+      asString(resultObj.heading) ||
+      asString(resultObj.title) ||
+      asString(resultObj.query) ||
+      primaryUrl ||
+      responseText ||
+      toolName;
     events.push({
       type: 'browser.update',
       action: toolName,
       title,
-      url: url || undefined,
+      url: primaryUrl || undefined,
     });
+
+    if (Array.isArray(resultObj.results)) {
+      for (const item of resultObj.results.slice(0, 6)) {
+        if (!isRecord(item)) continue;
+        const rUrl = asString(item.url);
+        const rTitle = asString(item.title) || asString(item.snippet) || rUrl;
+        if (!rTitle && !rUrl) continue;
+        events.push({
+          type: 'browser.update',
+          action: `${toolName}_result`,
+          title: rTitle,
+          url: rUrl || undefined,
+        });
+      }
+    }
+
     events.push({
       type: 'task.update',
       id: taskId,

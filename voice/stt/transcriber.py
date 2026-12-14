@@ -136,16 +136,62 @@ DEFAULT_ENGLISH_PROMPT = (
 _HALLUCINATION_PHRASES = (
     "thank you for watching",
     "thanks for watching",
+    "you can find the link in the description",
+    "link in the description",
+    "in the description",
+    "check out the link",
     "see you in the next video",
     "see you next time",
+    "until next time",
     "please subscribe",
     "like and subscribe",
+    "subscribe to my channel",
+    "subscribe to the channel",
+    "don't forget to subscribe",
+    "hit the notification bell",
     "i'm going to show you",
     "let's see what happens",
     "subtitles by",
     "amara.org",
+    "transcribed by",
+    "captioned by",
+    "translated by",
+    "thanks for listening",
+    "thank you for listening",
     "alone.",
 )
+
+_EXACT_SILENCE_HALLUCINATIONS = {
+    "you",
+    "you.",
+    "thank you",
+    "thank you.",
+    "thanks",
+    "thanks.",
+    "bye",
+    "bye.",
+    "bye-bye.",
+    "okay.",
+    "music",
+    "[music]",
+    "(music)",
+    "applause",
+    "[applause]",
+    "...",
+}
+
+
+def filter_hallucinated_transcript(text: str, raw_rms: float) -> str:
+    """Filter out known Whisper silence/outro hallucinations."""
+    cleaned = text.strip()
+    if not cleaned:
+        return ""
+    lower = cleaned.lower()
+    if any(phrase in lower for phrase in _HALLUCINATION_PHRASES) and raw_rms < 0.05:
+        return ""
+    if lower in _EXACT_SILENCE_HALLUCINATIONS and raw_rms < 0.012:
+        return ""
+    return cleaned
 
 
 class WhisperTranscriber(STTProvider):
@@ -335,20 +381,43 @@ class WhisperTranscriber(STTProvider):
             raise RuntimeError("Whisper model failed to load")
 
         audio_float32, actual_rate = self._audio_bytes_to_numpy(audio_bytes, sample_rate)
-
-        # Normalize quiet laptop microphone signals before VAD/Whisper
-        if len(audio_float32) > 0:
-            peak = float(np.max(np.abs(audio_float32)))
-            if 0.002 < peak < 0.25:
-                gain = min(0.5 / peak, 12.0)
-                audio_float32 = np.clip(audio_float32 * gain, -1.0, 1.0)
-
-        audio_rms = float(np.sqrt(np.mean(np.square(audio_float32)))) if len(audio_float32) > 0 else 0.0
         duration = len(audio_float32) / max(actual_rate, 1)
+
+        # Measure raw signal BEFORE any gain normalization so background noise
+        # does not get amplified into Whisper silence hallucinations.
+        raw_rms = (
+            float(np.sqrt(np.mean(np.square(audio_float32))))
+            if len(audio_float32) > 0
+            else 0.0
+        )
+        raw_peak = float(np.max(np.abs(audio_float32))) if len(audio_float32) > 0 else 0.0
+
+        if len(audio_float32) == 0 or duration < 0.2 or (raw_rms < 0.002 and raw_peak < 0.015):
+            logger.info(
+                "whisper_skipped_silence",
+                duration_s=round(duration, 2),
+                raw_rms=round(raw_rms, 5),
+                raw_peak=round(raw_peak, 5),
+            )
+            return TranscriptionResult(
+                text="",
+                language=self._language or "en",
+                language_probability=1.0,
+                segments=[],
+                duration_seconds=duration,
+            )
+
+        # Gently normalize genuinely quiet speech without over-amplifying room hum
+        if 0.004 < raw_peak < 0.25:
+            gain = min(0.45 / raw_peak, 6.0)
+            audio_float32 = np.clip(audio_float32 * gain, -1.0, 1.0)
+
+        audio_rms = float(np.sqrt(np.mean(np.square(audio_float32))))
 
         logger.debug(
             "whisper_transcribing",
             audio_duration_s=round(duration, 2),
+            raw_rms=round(raw_rms, 4),
             rms=round(audio_rms, 4),
             device=self._device,
         )
@@ -363,16 +432,19 @@ class WhisperTranscriber(STTProvider):
             }
             if use_vad:
                 kwargs["vad_parameters"] = dict(
-                    threshold=0.32,
-                    min_speech_duration_ms=120,
+                    threshold=0.28,
+                    min_speech_duration_ms=100,
                     min_silence_duration_ms=350,
-                    speech_pad_ms=250,
+                    speech_pad_ms=350,
                 )
             segs_iter, info_obj = self._model.transcribe(audio_float32, **kwargs)
             segs: list[TranscriptionSegment] = []
             parts: list[str] = []
             for seg in segs_iter:
-                if getattr(seg, "no_speech_prob", 0.0) > 0.75:
+                no_speech = getattr(seg, "no_speech_prob", 0.0)
+                avg_logprob = getattr(seg, "avg_logprob", 0.0)
+                compression_ratio = getattr(seg, "compression_ratio", 0.0)
+                if no_speech > 0.60 or (no_speech > 0.40 and avg_logprob < -0.95) or compression_ratio > 2.4:
                     continue
                 text_seg = seg.text.strip()
                 segs.append(TranscriptionSegment(start=seg.start, end=seg.end, text=text_seg))
@@ -382,8 +454,13 @@ class WhisperTranscriber(STTProvider):
 
         try:
             segments, full_text_parts, info = _run_model(use_vad=True)
-            if not full_text_parts and audio_rms > 0.012 and duration >= 0.35:
-                logger.info("whisper_vad_empty_retrying_without_vad", rms=round(audio_rms, 4), duration_s=round(duration, 2))
+            # Only retry without VAD if raw (un-amplified) audio clearly contained real speech energy
+            if not full_text_parts and (raw_rms > 0.008 or raw_peak > 0.05) and duration >= 0.35:
+                logger.info(
+                    "whisper_vad_empty_retrying_without_vad",
+                    raw_rms=round(raw_rms, 4),
+                    duration_s=round(duration, 2),
+                )
                 segments, full_text_parts, info = _run_model(use_vad=False)
 
         except Exception as e:
@@ -402,18 +479,20 @@ class WhisperTranscriber(STTProvider):
                     compute_type="int8",
                 )
                 segments, full_text_parts, info = _run_model(use_vad=True)
-                if not full_text_parts and audio_rms > 0.006 and duration >= 0.25:
+                if not full_text_parts and (raw_rms > 0.008 or raw_peak > 0.05) and duration >= 0.25:
                     segments, full_text_parts, info = _run_model(use_vad=False)
             else:
                 raise
 
-        full_text = " ".join(full_text_parts).strip()
-        if full_text:
-            lower_text = full_text.lower()
-            if any(phrase in lower_text for phrase in _HALLUCINATION_PHRASES) and audio_rms < 0.04:
-                logger.info("whisper_filtered_silence_hallucination", text=lower_text[:60], rms=round(audio_rms, 4))
-                full_text = ""
-                segments = []
+        raw_full_text = " ".join(full_text_parts).strip()
+        full_text = filter_hallucinated_transcript(raw_full_text, raw_rms)
+        if raw_full_text and not full_text:
+            logger.info(
+                "whisper_filtered_silence_hallucination",
+                text=raw_full_text[:60],
+                raw_rms=round(raw_rms, 4),
+            )
+            segments = []
 
         # Sanitize language detection using the transcribed text content
         final_language = info.language
@@ -477,13 +556,11 @@ class WhisperTranscriber(STTProvider):
             )
             full_text_parts.append(seg.text.strip())
 
-        full_text = " ".join(full_text_parts).strip()
-        if full_text:
-            lower_text = full_text.lower()
-            if any(phrase in lower_text for phrase in _HALLUCINATION_PHRASES) and audio_rms < 0.04:
-                logger.info("whisper_filtered_silence_hallucination", text=lower_text[:60], rms=round(audio_rms, 4))
-                full_text = ""
-                segments = []
+        raw_full_text = " ".join(full_text_parts).strip()
+        full_text = filter_hallucinated_transcript(raw_full_text, raw_rms=0.0)
+        if raw_full_text and not full_text:
+            logger.info("whisper_filtered_silence_hallucination", text=raw_full_text[:60])
+            segments = []
 
         logger.info(
             "whisper_file_transcription_complete",

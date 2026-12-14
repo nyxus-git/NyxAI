@@ -158,7 +158,11 @@ async def test_agent_handles_confirmation_required(mock_llm: MagicMock):
 
     assert "need your confirmation first" in response.content
     assert response.tool_used == "open_application"
-    assert response.tool_result == {"status": "pending_confirmation"}
+    assert response.tool_result == {
+        "status": "pending_confirmation",
+        "tool_name": "open_application",
+        "arguments": {"application": "firefox"},
+    }
     assert response.iterations == 1
 
 

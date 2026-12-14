@@ -18,6 +18,96 @@ const MAX_MESSAGES = 200;
 const MAX_TASKS = 200;
 const MAX_TERMINAL_LINES = 2000;
 const MAX_BROWSER_ITEMS = 200;
+export const UPDATES_STORAGE_KEY = 'nyxai_updates_history_v1';
+
+interface PersistedUpdatesHistory {
+  tasks: TaskEntry[];
+  terminalLines: TerminalLineEntry[];
+  browserFeed: BrowserEntry[];
+}
+
+function getSafeStorage(): Storage | null {
+  try {
+    const ls = (globalThis as { localStorage?: Storage }).localStorage;
+    if (ls && typeof ls.getItem === 'function' && typeof ls.setItem === 'function') {
+      return ls;
+    }
+  } catch {
+    // ignore storage access errors in restricted runtimes
+  }
+  return null;
+}
+
+function loadPersistedUpdates(): PersistedUpdatesHistory {
+  const empty: PersistedUpdatesHistory = {
+    tasks: [],
+    terminalLines: [],
+    browserFeed: [],
+  };
+  const storage = getSafeStorage();
+  if (!storage) return empty;
+  try {
+    const raw = storage.getItem(UPDATES_STORAGE_KEY);
+    if (!raw) return empty;
+    const parsed = JSON.parse(raw) as Partial<PersistedUpdatesHistory>;
+    const tasks = Array.isArray(parsed.tasks)
+      ? parsed.tasks
+          .filter(
+            (t): t is TaskEntry =>
+              Boolean(t) &&
+              typeof t.id === 'string' &&
+              typeof t.title === 'string' &&
+              typeof t.status === 'string' &&
+              typeof t.updatedAt === 'string'
+          )
+          .slice(-MAX_TASKS)
+      : [];
+    const terminalLines = Array.isArray(parsed.terminalLines)
+      ? parsed.terminalLines
+          .filter(
+            (l): l is TerminalLineEntry =>
+              Boolean(l) &&
+              typeof l.id === 'string' &&
+              (l.stream === 'stdout' || l.stream === 'stderr') &&
+              typeof l.text === 'string' &&
+              typeof l.timestamp === 'string'
+          )
+          .slice(-MAX_TERMINAL_LINES)
+      : [];
+    const browserFeed = Array.isArray(parsed.browserFeed)
+      ? parsed.browserFeed
+          .filter(
+            (b): b is BrowserEntry =>
+              Boolean(b) &&
+              typeof b.id === 'string' &&
+              typeof b.action === 'string' &&
+              typeof b.title === 'string' &&
+              typeof b.timestamp === 'string'
+          )
+          .slice(-MAX_BROWSER_ITEMS)
+      : [];
+    return { tasks, terminalLines, browserFeed };
+  } catch {
+    return empty;
+  }
+}
+
+function savePersistedUpdates(data: PersistedUpdatesHistory): void {
+  const storage = getSafeStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(
+      UPDATES_STORAGE_KEY,
+      JSON.stringify({
+        tasks: data.tasks.slice(-MAX_TASKS),
+        terminalLines: data.terminalLines.slice(-MAX_TERMINAL_LINES),
+        browserFeed: data.browserFeed.slice(-MAX_BROWSER_ITEMS),
+      })
+    );
+  } catch {
+    // ignore quota errors
+  }
+}
 
 export interface CompanionUiState {
   machine: CharacterMachineSnapshot;
@@ -45,6 +135,7 @@ export type StoreAction =
   | { type: 'speakingMessage.set'; id: string | null }
   | { type: 'approval.status'; id: string; status: PendingApproval['status'] }
   | { type: 'error.clear' }
+  | { type: 'updates.clear'; scope?: UpdatesTab | 'all' }
   | { type: 'session.clear' };
 
 function timeLabel(): string {
@@ -60,12 +151,13 @@ function makeId(prefix: string): string {
 }
 
 export function createInitialStoreState(now = Date.now()): CompanionUiState {
+  const persisted = loadPersistedUpdates();
   return {
     machine: createInitialMachineSnapshot(now),
     messages: [],
-    tasks: [],
-    terminalLines: [],
-    browserFeed: [],
+    tasks: persisted.tasks,
+    terminalLines: persisted.terminalLines,
+    browserFeed: persisted.browserFeed,
     approvals: [],
     activeTab: 'tasks',
     muted: false,
@@ -104,7 +196,26 @@ export function reduceStore(state: CompanionUiState, action: StoreAction): Compa
     case 'error.clear':
       return { ...state, errorBanner: null };
 
+    case 'updates.clear': {
+      const scope = action.scope ?? 'all';
+      const nextTasks = scope === 'all' || scope === 'tasks' ? [] : state.tasks;
+      const nextLines = scope === 'all' || scope === 'terminal' ? [] : state.terminalLines;
+      const nextBrowser = scope === 'all' || scope === 'browser' ? [] : state.browserFeed;
+      savePersistedUpdates({
+        tasks: nextTasks,
+        terminalLines: nextLines,
+        browserFeed: nextBrowser,
+      });
+      return {
+        ...state,
+        tasks: nextTasks,
+        terminalLines: nextLines,
+        browserFeed: nextBrowser,
+      };
+    }
+
     case 'session.clear':
+      savePersistedUpdates({ tasks: [], terminalLines: [], browserFeed: [] });
       return {
         ...state,
         messages: [],
@@ -234,6 +345,11 @@ export function reduceStore(state: CompanionUiState, action: StoreAction): Compa
             idx >= 0
               ? state.tasks.map((t, i) => (i === idx ? entry : t))
               : [...state.tasks.slice(-(MAX_TASKS - 1)), entry];
+          savePersistedUpdates({
+            tasks: nextTasks,
+            terminalLines: state.terminalLines,
+            browserFeed: state.browserFeed,
+          });
           return {
             ...state,
             machine: nextMachine,
@@ -253,6 +369,11 @@ export function reduceStore(state: CompanionUiState, action: StoreAction): Compa
             nextLines.length > MAX_TERMINAL_LINES
               ? nextLines.slice(nextLines.length - MAX_TERMINAL_LINES)
               : nextLines;
+          savePersistedUpdates({
+            tasks: state.tasks,
+            terminalLines: capped,
+            browserFeed: state.browserFeed,
+          });
           return {
             ...state,
             machine: nextMachine,
@@ -268,10 +389,16 @@ export function reduceStore(state: CompanionUiState, action: StoreAction): Compa
             url: evt.url,
             timestamp: timeLabel(),
           };
+          const nextFeed = [...state.browserFeed.slice(-(MAX_BROWSER_ITEMS - 1)), entry];
+          savePersistedUpdates({
+            tasks: state.tasks,
+            terminalLines: state.terminalLines,
+            browserFeed: nextFeed,
+          });
           return {
             ...state,
             machine: nextMachine,
-            browserFeed: [...state.browserFeed.slice(-(MAX_BROWSER_ITEMS - 1)), entry],
+            browserFeed: nextFeed,
           };
         }
 

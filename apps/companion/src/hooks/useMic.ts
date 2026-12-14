@@ -40,6 +40,8 @@ export function useMic({
   const gainRef = useRef<GainNode | null>(null);
   const chunksRef = useRef<Float32Array[]>([]);
   const sampleRateRef = useRef(48000);
+  const maxSpeechRmsRef = useRef(0);
+  const speechFramesRef = useRef(0);
 
   const onAudioCapturedRef = useRef(onAudioCaptured);
   const onListeningChangeRef = useRef(onListeningChange);
@@ -118,6 +120,10 @@ export function useMic({
     const chunks = chunksRef.current;
     chunksRef.current = [];
     const rate = sampleRateRef.current;
+    const maxSpeechRms = maxSpeechRmsRef.current;
+    const speechFrames = speechFramesRef.current;
+    maxSpeechRmsRef.current = 0;
+    speechFramesRef.current = 0;
     teardown();
     onListeningChangeRef.current(false);
 
@@ -126,7 +132,11 @@ export function useMic({
       return;
     }
     const encoded = encodeWav16kBase64(chunks, rate);
-    if (encoded.durationSec < 0.2 || encoded.peak < 0.005) {
+    if (
+      encoded.durationSec < 0.25 ||
+      encoded.peak < 0.012 ||
+      (speechFrames > 0 && maxSpeechRms < 0.008)
+    ) {
       if (onEmptyCaptureRef.current) {
         onEmptyCaptureRef.current();
       } else {
@@ -168,6 +178,8 @@ export function useMic({
       ctxRef.current = ctx;
       sampleRateRef.current = ctx.sampleRate;
       chunksRef.current = [];
+      maxSpeechRmsRef.current = 0;
+      speechFramesRef.current = 0;
 
       const source = ctx.createMediaStreamSource(stream);
       sourceRef.current = source;
@@ -176,7 +188,7 @@ export function useMic({
       muteGain.gain.value = 0;
       gainRef.current = muteGain;
 
-      // Adaptive VAD state: automatically sends once user finishes speaking (~700ms pause)
+      // Adaptive VAD state: requires sustained RMS energy to avoid triggering on clicks/fan noise
       let noiseFloor = 0.004;
       let speechStreakAt: number | null = null;
       let hadSpeech = false;
@@ -187,7 +199,7 @@ export function useMic({
       const handleChunk = (samples: Float32Array) => {
         if (!isRecordingRef.current) return;
         chunksRef.current.push(samples);
-        if (!hadSpeech && chunksRef.current.length > 14) {
+        if (!hadSpeech && chunksRef.current.length > 10) {
           chunksRef.current.shift();
         }
 
@@ -202,7 +214,7 @@ export function useMic({
         const rms = Math.sqrt(sumSq / Math.max(samples.length, 1));
 
         const now = performance.now();
-        if (now - startedAt < 80) return;
+        if (now - startedAt < 120) return;
 
         if (!hadSpeech && rms < noiseFloor * 1.6) {
           noiseFloor = noiseFloor * 0.94 + rms * 0.06;
@@ -210,14 +222,19 @@ export function useMic({
           noiseFloor = rms;
         }
 
-        const speechThresh = Math.max(0.0085, Math.min(0.032, noiseFloor * 2.4));
-        const silenceThresh = Math.max(0.005, Math.min(0.02, noiseFloor * 1.6));
+        const speechThresh = Math.max(0.01, Math.min(0.036, noiseFloor * 2.5));
+        const silenceThresh = Math.max(0.0055, Math.min(0.022, noiseFloor * 1.6));
+        const isActiveSpeech = rms > speechThresh || (rms > speechThresh * 0.8 && peak > 0.045);
 
-        if (rms > speechThresh || peak > 0.034) {
+        if (isActiveSpeech) {
           silenceStartedAt = null;
+          if (rms > maxSpeechRmsRef.current) {
+            maxSpeechRmsRef.current = rms;
+          }
+          speechFramesRef.current += 1;
           if (speechStreakAt === null) {
             speechStreakAt = now;
-          } else if (!hadSpeech && now - speechStreakAt >= 110) {
+          } else if (!hadSpeech && now - speechStreakAt >= 90) {
             hadSpeech = true;
             speechStartedAt = now;
           }
@@ -231,10 +248,10 @@ export function useMic({
           }
         } else {
           speechStreakAt = null;
-          if (hadSpeech && now - speechStartedAt > 400) {
+          if (hadSpeech && now - speechStartedAt > 420) {
             if (silenceStartedAt === null) {
               silenceStartedAt = now;
-            } else if (now - silenceStartedAt > 720) {
+            } else if (now - silenceStartedAt > 780) {
               stopAndSend();
             }
           }

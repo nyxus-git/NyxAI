@@ -121,7 +121,8 @@ class ChatService:
         )
 
         # ── Route to the correct handler
-        if mode == AgentMode.AGENT and self._agent is not None and not is_expert:
+        has_doc_evidence = "<evidence>" in (expert_context or "")
+        if mode == AgentMode.AGENT and self._agent is not None and not has_doc_evidence:
             response_text, tool_used, tool_result = await self._handle_agent(
                 message=message,
                 conv_key=conv_key,

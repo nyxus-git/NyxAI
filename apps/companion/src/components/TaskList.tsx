@@ -4,6 +4,7 @@ import { TaskEntry } from '../types/events';
 
 interface TaskListProps {
   tasks: TaskEntry[];
+  mode?: 'agent' | 'companion';
 }
 
 const STATUS_META: Record<
@@ -32,13 +33,15 @@ const STATUS_META: Record<
   },
 };
 
-export const TaskList: React.FC<TaskListProps> = ({ tasks }) => {
+export const TaskList: React.FC<TaskListProps> = ({ tasks, mode = 'agent' }) => {
   if (tasks.length === 0) {
     return (
       <div className="flex h-full flex-col items-center justify-center px-6 py-10 text-center">
         <p className="text-xs font-medium text-[#57534E]">No active tasks yet.</p>
         <p className="mt-1 text-[11px] text-[#57534E]/80">
-          Task progress from NyxAI appears here automatically.
+          {mode === 'companion'
+            ? 'Switch to Agent mode to execute tools and track tasks.'
+            : 'Task progress from NyxAI appears here automatically.'}
         </p>
       </div>
     );

@@ -19,7 +19,12 @@ import wave
 import numpy as np
 import pytest
 
-from voice.stt.transcriber import TranscriptionResult, TranscriptionSegment, WhisperTranscriber
+from voice.stt.transcriber import (
+    TranscriptionResult,
+    TranscriptionSegment,
+    WhisperTranscriber,
+    filter_hallucinated_transcript,
+)
 from voice.tts.speaker import (
     NyxTTSSpeaker,
     _float32_to_wav_bytes,
@@ -168,6 +173,39 @@ class TestAudioConversion:
         assert sr == 16000
         assert isinstance(audio_array, np.ndarray)
         assert audio_array.dtype == np.float32
+
+
+class TestHallucinationAndSilenceGuard:
+    """Tests that silence and Whisper outro hallucinations are rejected."""
+
+    def test_filters_youtube_outro_hallucinations(self):
+        assert filter_hallucinated_transcript("Thanks for watching!", raw_rms=0.01) == ""
+        assert (
+            filter_hallucinated_transcript(
+                "You can find the link in the description.", raw_rms=0.015
+            )
+            == ""
+        )
+        assert filter_hallucinated_transcript("Thank you for watching!", raw_rms=0.02) == ""
+        assert filter_hallucinated_transcript("Thank you.", raw_rms=0.005) == ""
+
+    def test_preserves_real_speech(self):
+        assert (
+            filter_hallucinated_transcript("Hey Nyx check my battery", raw_rms=0.02)
+            == "Hey Nyx check my battery"
+        )
+
+    def test_transcribe_skips_near_silence_without_running_whisper(self):
+        class FailIfCalledModel:
+            def transcribe(self, *args, **kwargs):
+                raise AssertionError("Whisper model should not run on silent audio")
+
+        t = WhisperTranscriber()
+        t._model = FailIfCalledModel()
+        silent_wav = _float32_to_wav_bytes(np.zeros(16000, dtype=np.float32), sample_rate=16000)
+        res = t.transcribe(silent_wav)
+        assert res.is_empty
+        assert res.text == ""
 
 
 # TTS Language Routing Tests

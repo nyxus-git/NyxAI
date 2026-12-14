@@ -77,7 +77,7 @@ export function useEventSocket() {
       dispatch({ type: 'speakingMessage.set', id: null });
       dispatch({ type: 'machine', action: { type: 'audio.ended', celebrate: true } });
       if (voiceSessionRef.current && !stateRef.current.machine.waitingApproval) {
-        scheduleNextVoiceTurn(360);
+        scheduleNextVoiceTurn(550);
       }
     },
   });
@@ -642,6 +642,10 @@ export function useEventSocket() {
     dispatch({ type: 'error.clear' });
   }, []);
 
+  const clearUpdates = useCallback((scope: UpdatesTab | 'all' = 'all') => {
+    dispatch({ type: 'updates.clear', scope });
+  }, []);
+
   const setDevStateOverride = useCallback((override: CharacterState | null) => {
     dispatch({ type: 'machine', action: { type: 'dev.override', state: override } });
   }, []);
@@ -662,6 +666,7 @@ export function useEventSocket() {
     toggleCaptions,
     setMode,
     clearError,
+    clearUpdates,
     setDevStateOverride,
     dispatchUiEvents,
   };

@@ -3,13 +3,14 @@ import { TerminalLineEntry } from '../types/events';
 
 interface TerminalViewProps {
   lines: TerminalLineEntry[];
+  mode?: 'agent' | 'companion';
 }
 
 /**
  * Display-only terminal output panel (sole dark warm-grey surface in the UI).
  * Renders received stdout/stderr lines as plain text; capped at 2,000 lines in store.
  */
-export const TerminalView: React.FC<TerminalViewProps> = ({ lines }) => {
+export const TerminalView: React.FC<TerminalViewProps> = ({ lines, mode = 'agent' }) => {
   const scrollRef = useRef<HTMLPreElement | null>(null);
 
   useEffect(() => {
@@ -33,7 +34,9 @@ export const TerminalView: React.FC<TerminalViewProps> = ({ lines }) => {
       >
         {lines.length === 0 ? (
           <span className="text-[#A8A29E]">
-            Waiting for command output events from NyxAI...
+            {mode === 'companion'
+              ? 'Switch chat mode to Agent to run commands and record terminal history.'
+              : 'Waiting for command output events from NyxAI (history is saved automatically)...'}
           </span>
         ) : (
           lines.map((line) => (

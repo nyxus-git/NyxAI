@@ -19,6 +19,7 @@ export function App() {
     toggleCaptions,
     setMode,
     clearError,
+    clearUpdates,
     setDevStateOverride,
   } = useEventSocket();
 
@@ -91,8 +92,10 @@ export function App() {
         tasks={state.tasks}
         terminalLines={state.terminalLines}
         browserFeed={state.browserFeed}
+        mode={state.mode}
         openMobile={updatesOpenMobile}
         onSelectTab={setActiveTab}
+        onClearUpdates={(tab) => clearUpdates(tab)}
       />
     </main>
   );

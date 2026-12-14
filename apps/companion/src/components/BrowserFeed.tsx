@@ -4,15 +4,18 @@ import { BrowserEntry } from '../types/events';
 
 interface BrowserFeedProps {
   items: BrowserEntry[];
+  mode?: 'agent' | 'companion';
 }
 
-export const BrowserFeed: React.FC<BrowserFeedProps> = ({ items }) => {
+export const BrowserFeed: React.FC<BrowserFeedProps> = ({ items, mode = 'agent' }) => {
   if (items.length === 0) {
     return (
       <div className="flex h-full flex-col items-center justify-center px-6 py-10 text-center">
         <p className="text-xs font-medium text-[#57534E]">No browser activity yet.</p>
         <p className="mt-1 text-[11px] text-[#57534E]/80">
-          Web searches and opened pages appear here as display-only updates.
+          {mode === 'companion'
+            ? 'Switch chat mode to Agent to search the web or open URLs and record browser history.'
+            : 'Web searches and opened pages appear here and are saved in history.'}
         </p>
       </div>
     );

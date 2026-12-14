@@ -360,6 +360,41 @@ class NyxAgent:
                 )
                 # Continue loop — let LLM respond to the failure result
 
+            # Guard against empty tool-call arguments (e.g. execute_terminal_command() with no command)
+            # before surfacing an unexecutable pending_confirmation card to the UI.
+            if (
+                tool_result.data.get("status") == "pending_confirmation"
+                and tool_call.name
+                in {
+                    "execute_terminal_command",
+                    "web_search",
+                    "deep_search",
+                    "open_url",
+                    "read_webpage",
+                    "summarize_webpage",
+                    "open_application",
+                }
+                and not any(
+                    isinstance(v, str) and v.strip()
+                    for v in tool_call.arguments.values()
+                )
+            ):
+                logger.warning(
+                    "agent_tool_missing_arguments",
+                    conversation_prefix=conv_id,
+                    tool_name=tool_call.name,
+                    arguments=tool_call.arguments,
+                )
+                messages[-1] = Message(
+                    role=MessageRole.TOOL,
+                    content=(
+                        f"Tool '{tool_call.name}' failed: missing required argument value. "
+                        "Provide the exact command, query, url, or application name and retry."
+                    ),
+                    tool_name=tool_call.name,
+                )
+                continue
+
             # If tool returned pending_confirmation, return immediately with arguments for UI approval
             if (
                 tool_result.data.get("status") == "pending_confirmation"
@@ -376,7 +411,11 @@ class NyxAgent:
                     ),
                     model=llm_response.model,
                     tool_used=tool_call.name,
-                    tool_result={"status": "pending_confirmation"},
+                    tool_result={
+                        "status": "pending_confirmation",
+                        "tool_name": tool_call.name,
+                        "arguments": dict(tool_call.arguments),
+                    },
                     iterations=iterations,
                 )
 

@@ -86,6 +86,7 @@ class PgVectorStore:
 
         try:
             import psycopg
+            from psycopg import sql
 
             async with await psycopg.AsyncConnection.connect(self._dsn, autocommit=True) as conn:
                 await conn.execute("CREATE EXTENSION IF NOT EXISTS vector;")
@@ -107,18 +108,20 @@ class PgVectorStore:
                     """
                 )
                 await conn.execute(
-                    f"""
-                    CREATE TABLE IF NOT EXISTS knowledge_chunks (
-                        id BIGSERIAL PRIMARY KEY,
-                        document_id UUID NOT NULL REFERENCES knowledge_documents(id) ON DELETE CASCADE,
-                        chunk_index INTEGER NOT NULL,
-                        page_number INTEGER NOT NULL DEFAULT 1,
-                        section_title TEXT NOT NULL DEFAULT 'Overview',
-                        content TEXT NOT NULL,
-                        search_tsv tsvector GENERATED ALWAYS AS (to_tsvector('english', content)) STORED,
-                        embedding vector({EMBEDDING_DIM}) NOT NULL
-                    );
-                    """
+                    sql.SQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS knowledge_chunks (
+                            id BIGSERIAL PRIMARY KEY,
+                            document_id UUID NOT NULL REFERENCES knowledge_documents(id) ON DELETE CASCADE,
+                            chunk_index INTEGER NOT NULL,
+                            page_number INTEGER NOT NULL DEFAULT 1,
+                            section_title TEXT NOT NULL DEFAULT 'Overview',
+                            content TEXT NOT NULL,
+                            search_tsv tsvector GENERATED ALWAYS AS (to_tsvector('english', content)) STORED,
+                            embedding vector({}) NOT NULL
+                        );
+                        """
+                    ).format(sql.Literal(EMBEDDING_DIM))
                 )
                 await conn.execute(
                     "CREATE INDEX IF NOT EXISTS idx_knowledge_chunks_doc ON knowledge_chunks(document_id);"
@@ -319,8 +322,11 @@ class PgVectorStore:
             import psycopg
             from psycopg.rows import dict_row
 
-            async with await psycopg.AsyncConnection.connect(self._dsn, row_factory=dict_row) as conn:
-                cur = await conn.execute(
+            async with (
+                await psycopg.AsyncConnection.connect(self._dsn) as conn,
+                conn.cursor(row_factory=dict_row) as cur,
+            ):
+                await cur.execute(
                     """
                     SELECT id::text AS id, filename, file_type, content_type, file_size,
                            page_count, chunk_count, summary, preview, asset_url,
@@ -386,9 +392,12 @@ class PgVectorStore:
             from psycopg.rows import dict_row
 
             vec_lit = _vector_literal(query_vec)
-            async with await psycopg.AsyncConnection.connect(self._dsn, row_factory=dict_row) as conn:
+            async with (
+                await psycopg.AsyncConnection.connect(self._dsn) as conn,
+                conn.cursor(row_factory=dict_row) as cur,
+            ):
                 if document_ids:
-                    vec_cur = await conn.execute(
+                    await cur.execute(
                         """
                         SELECT c.id, c.document_id::text AS document_id, d.filename, d.file_type,
                                c.chunk_index, c.page_number, c.section_title, c.content,
@@ -401,7 +410,8 @@ class PgVectorStore:
                         """,
                         (vec_lit, document_ids, vec_lit, candidate_k),
                     )
-                    fts_cur = await conn.execute(
+                    vec_rows = await cur.fetchall()
+                    await cur.execute(
                         """
                         SELECT c.id, c.document_id::text AS document_id, d.filename, d.file_type,
                                c.chunk_index, c.page_number, c.section_title, c.content,
@@ -415,8 +425,9 @@ class PgVectorStore:
                         """,
                         (clean_q, document_ids, clean_q, candidate_k),
                     )
+                    fts_rows = await cur.fetchall()
                 else:
-                    vec_cur = await conn.execute(
+                    await cur.execute(
                         """
                         SELECT c.id, c.document_id::text AS document_id, d.filename, d.file_type,
                                c.chunk_index, c.page_number, c.section_title, c.content,
@@ -428,7 +439,8 @@ class PgVectorStore:
                         """,
                         (vec_lit, vec_lit, candidate_k),
                     )
-                    fts_cur = await conn.execute(
+                    vec_rows = await cur.fetchall()
+                    await cur.execute(
                         """
                         SELECT c.id, c.document_id::text AS document_id, d.filename, d.file_type,
                                c.chunk_index, c.page_number, c.section_title, c.content,
@@ -441,14 +453,17 @@ class PgVectorStore:
                         """,
                         (clean_q, clean_q, candidate_k),
                     )
-
-                vec_rows = await vec_cur.fetchall()
-                fts_rows = await fts_cur.fetchall()
+                    fts_rows = await cur.fetchall()
 
             fused: dict[int, dict[str, Any]] = {}
             for rank, row in enumerate(vec_rows, start=1):
+                vec_sim = float(row.get("vec_sim") or 0.0)
+                # Guard unscoped vector retrieval: dense cosine baseline for unrelated topics
+                # hovers around ~0.32-0.41; require >= 0.42 unless scoped to document_ids.
+                if not document_ids and vec_sim < 0.42:
+                    continue
                 cid = row["id"]
-                entry = fused.setdefault(cid, {"row": row, "rrf": 0.0, "vec_sim": float(row.get("vec_sim") or 0.0)})
+                entry = fused.setdefault(cid, {"row": row, "rrf": 0.0, "vec_sim": vec_sim})
                 entry["rrf"] += 1.0 / (_RRF_K + rank)
 
             for rank, row in enumerate(fts_rows, start=1):
@@ -505,6 +520,8 @@ class PgVectorStore:
             text_lower = row["content"].lower()
             lex = sum(1 for t in terms if t in text_lower) / max(len(terms), 1)
             combined = 0.65 * sim + 0.35 * lex
+            if not document_ids and lex == 0.0 and sim < 0.42:
+                continue
             scored.append(
                 SearchHit(
                     document_id=row["document_id"],

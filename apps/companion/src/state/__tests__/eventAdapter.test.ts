@@ -1,6 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { adaptBackendPayload } from '../eventAdapter';
-import { createInitialStoreState, reduceStore } from '../store';
+import {
+  UPDATES_STORAGE_KEY,
+  createInitialStoreState,
+  reduceStore,
+} from '../store';
 
 describe('eventAdapter & store', () => {
   it('maps /voice WS messages and /chat/stream tokens into UiEvents', () => {
@@ -111,6 +115,142 @@ describe('eventAdapter & store', () => {
     expect(store.terminalLines.length).toBe(2000);
     expect(store.terminalLines[0].text).toBe('line-50');
     expect(store.terminalLines[1999].text).toBe('line-2049');
+  });
+
+  it('parses confirmation arguments from response text fallback when omitted', () => {
+    const events = adaptBackendPayload({
+      type: 'response',
+      text: "I'd like to execute terminal command for you (command=ls -la), but I need your confirmation first. Click Allow to run it.",
+      tool_used: 'execute_terminal_command',
+      tool_result: { status: 'pending_confirmation' },
+    });
+
+    const req = events.find((e) => e.type === 'approval.request');
+    expect(req).toBeDefined();
+    if (req && req.type === 'approval.request') {
+      expect(req.toolName).toBe('execute_terminal_command');
+      expect(req.arguments).toEqual({ command: 'ls -la' });
+    }
+  });
+
+  it('maps web_search, deep_search, read_webpage, and git tools into Browser & Terminal feeds', () => {
+    const searchEvents = adaptBackendPayload({
+      type: 'response',
+      text: 'Opened search',
+      tool_used: 'web_search',
+      tool_result: {
+        query: 'antinatalism philosophy',
+        search_url: 'https://duckduckgo.com/?q=antinatalism+philosophy',
+        opened: true,
+      },
+    });
+    expect(searchEvents.filter((e) => e.type === 'browser.update')).toEqual([
+      {
+        type: 'browser.update',
+        action: 'web_search',
+        title: 'antinatalism philosophy',
+        url: 'https://duckduckgo.com/?q=antinatalism+philosophy',
+      },
+    ]);
+
+    const deepEvents = adaptBackendPayload({
+      type: 'response',
+      text: 'Found results',
+      tool_used: 'deep_search',
+      tool_result: {
+        query: 'nyxai',
+        heading: 'NyxAI Overview',
+        source_url: 'https://example.com/overview',
+        results: [
+          { title: 'Result One', url: 'https://example.com/1' },
+          { title: 'Result Two', url: 'https://example.com/2' },
+        ],
+      },
+    });
+    const browserUpdates = deepEvents.filter((e) => e.type === 'browser.update');
+    expect(browserUpdates).toHaveLength(3);
+    if (browserUpdates[1].type === 'browser.update') {
+      expect(browserUpdates[1].url).toBe('https://example.com/1');
+    }
+
+    const gitEvents = adaptBackendPayload({
+      type: 'done',
+      response: 'Working tree status',
+      tool_used: 'git_status',
+      tool_result: {
+        display_text: 'On branch main\nM README.md',
+      },
+    });
+    expect(gitEvents.filter((e) => e.type === 'terminal.line').map((e) => e.text)).toEqual([
+      '$ git status',
+      'On branch main',
+      'M README.md',
+    ]);
+  });
+
+  describe('persistent updates history', () => {
+    const memStore: Record<string, string> = {};
+    const origLocalStorage = (globalThis as { localStorage?: unknown }).localStorage;
+
+    beforeEach(() => {
+      Object.keys(memStore).forEach((k) => delete memStore[k]);
+      Object.defineProperty(globalThis, 'localStorage', {
+        configurable: true,
+        value: {
+          getItem: (k: string) => memStore[k] ?? null,
+          setItem: (k: string, v: string) => {
+            memStore[k] = v;
+          },
+          removeItem: (k: string) => {
+            delete memStore[k];
+          },
+        },
+      });
+    });
+
+    afterEach(() => {
+      if (origLocalStorage === undefined) {
+        Reflect.deleteProperty(globalThis, 'localStorage');
+      } else {
+        Object.defineProperty(globalThis, 'localStorage', {
+          configurable: true,
+          value: origLocalStorage,
+        });
+      }
+    });
+
+    it('persists tasks, terminal lines, and browser history across reloads and clears per tab', () => {
+      let store = createInitialStoreState(1000);
+      store = reduceStore(store, {
+        type: 'ui.event',
+        event: { type: 'terminal.line', stream: 'stdout', text: '$ ls' },
+        now: 1001,
+      });
+      store = reduceStore(store, {
+        type: 'ui.event',
+        event: {
+          type: 'browser.update',
+          action: 'web_search',
+          title: 'Python 3.14',
+          url: 'https://python.org',
+        },
+        now: 1002,
+      });
+
+      expect(memStore[UPDATES_STORAGE_KEY]).toBeTruthy();
+
+      const reloaded = createInitialStoreState(2000);
+      expect(reloaded.terminalLines.map((l) => l.text)).toEqual(['$ ls']);
+      expect(reloaded.browserFeed.map((b) => b.url)).toEqual(['https://python.org']);
+
+      const clearedTerm = reduceStore(reloaded, { type: 'updates.clear', scope: 'terminal' });
+      expect(clearedTerm.terminalLines).toHaveLength(0);
+      expect(clearedTerm.browserFeed).toHaveLength(1);
+
+      const reloadedAfterClear = createInitialStoreState(3000);
+      expect(reloadedAfterClear.terminalLines).toHaveLength(0);
+      expect(reloadedAfterClear.browserFeed).toHaveLength(1);
+    });
   });
 });
 

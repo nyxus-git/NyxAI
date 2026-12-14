@@ -14,6 +14,16 @@ from core.logging import get_logger
 
 logger = get_logger(__name__)
 
+_DOC_CUE_RE = re.compile(
+    r"\b("
+    r"pdf|document|doc|docs|uploaded|upload|attachment|file|resume|cv|image|screenshot|"
+    r"aadhar|aadhaar|pan|passport|license|licence|marksheet|certificate|"
+    r"extracted|ocr|rohan|card"
+    r")\b"
+    r"|(?:read|check|extract|summarize|scan)\s+(?:my|the|this)\s+(?:pdf|doc|document|file|image|card|resume)",
+    re.IGNORECASE,
+)
+
 _EXPERT_CUE_RE = re.compile(
     r"\b("
     r"pdf|document|doc|uploaded|attachment|file|resume|cv|image|screenshot|diagram|"
@@ -77,7 +87,10 @@ async def gather_rag_and_search_context(
     sources: list[dict[str, Any]] = []
 
     # 1. PostgreSQL + pgvector Hybrid Search across uploaded docs/images
-    if knowledge_store is not None and (document_ids or is_expert):
+    # Only query uploaded docs when document_ids are explicitly attached OR the query
+    # explicitly mentions an uploaded document/card (never on generic "explain ...").
+    has_doc_cue = bool(_DOC_CUE_RE.search(query or ""))
+    if knowledge_store is not None and (document_ids or has_doc_cue):
         try:
             docs = await knowledge_store.list_documents()
             if docs:
@@ -86,13 +99,13 @@ async def gather_rag_and_search_context(
                     document_ids=document_ids or None,
                     top_k=5,
                 )
-                # Always include hits if user scoped document_ids OR matched decent RRF/keyword score
+                # Always include hits if user scoped document_ids OR matched relevant similarity/keyword score
                 filtered = [
                     h for h in hits if (document_ids or h.score >= 0.01)
                 ]
-                # Fallback: if document_ids was explicitly set or query refers to uploaded file/card and RRF missed exact token,
-                # return top chunks from target document(s) so OCR typos still get full page evidence!
-                if not filtered and hits:
+                # Fallback ONLY when document_ids was explicitly scoped so OCR typos in an attached
+                # file still get page evidence, without ever dumping unrelated PDFs on general chat.
+                if not filtered and hits and document_ids:
                     filtered = hits[:3]
                 if filtered:
                     is_expert = True
