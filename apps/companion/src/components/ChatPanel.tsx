@@ -100,7 +100,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
             aria-expanded={updatesOpenMobile}
             className="nyx-updates-mobile-toggle items-center gap-1 rounded-xl border border-[#E7DFD6] bg-[#FAF7F4] px-2.5 py-1 text-xs font-semibold text-[#1C1917] hover:border-[#FB7185]"
           >
-            <span>{updatesOpenMobile ? 'Hide Updates' : 'Live Updates'}</span>
+            <span>{updatesOpenMobile ? 'Hide Tasks' : 'Tasks'}</span>
           </button>
         </div>
       </header>

@@ -51,10 +51,13 @@ class OllamaProvider(LLMProvider):
         base_url: str,
         model: str,
         timeout: float = 120.0,
+        num_ctx: int = 4096,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._model = model
         self._timeout = timeout
+        # Every request must use the same num_ctx: changing it makes Ollama reload the model.
+        self._num_ctx = num_ctx
         self._client: httpx.AsyncClient | None = None
 
         logger.info(
@@ -91,7 +94,12 @@ class OllamaProvider(LLMProvider):
             client = self._get_client()
             await client.post(
                 "/api/generate",
-                json={"model": self._model, "prompt": "", "keep_alive": "30m"},
+                json={
+                    "model": self._model,
+                    "prompt": "",
+                    "keep_alive": "30m",
+                    "options": {"num_ctx": self._num_ctx},
+                },
             )
             logger.info("ollama_warmup_complete", model=self._model)
         except Exception as exc:
@@ -129,8 +137,8 @@ class OllamaProvider(LLMProvider):
             "keep_alive": "30m",
             "options": {
                 "temperature": temperature,
-                "num_ctx": 2048,
-                "num_predict": max_tokens if max_tokens is not None else 220,
+                "num_ctx": self._num_ctx,
+                "num_predict": max_tokens if max_tokens is not None else 400,
                 # Penalize repetition to avoid looping / rambling responses
                 "repeat_penalty": 1.1,
                 # top_p nucleus sampling — more stable output quality
@@ -232,7 +240,6 @@ class OllamaProvider(LLMProvider):
         messages: list[Message],
         temperature: float = 0.7,
         max_tokens: int | None = None,
-        num_ctx: int = 3072,
     ) -> AsyncGenerator[str, None]:
         """
         Stream chat response chunks from Ollama's /api/chat with stream=true.
@@ -244,7 +251,6 @@ class OllamaProvider(LLMProvider):
             messages: Ordered conversation messages.
             temperature: Sampling temperature.
             max_tokens: Optional completion cap.
-            num_ctx: Context window size for the streamed call.
 
         Yields:
             String chunks of the response as they are generated.
@@ -256,7 +262,7 @@ class OllamaProvider(LLMProvider):
             "keep_alive": "30m",
             "options": {
                 "temperature": temperature,
-                "num_ctx": num_ctx,
+                "num_ctx": self._num_ctx,
                 "num_predict": max_tokens if max_tokens is not None else 450,
                 "repeat_penalty": 1.1,
                 "top_p": 0.9,
@@ -337,8 +343,6 @@ class OllamaProvider(LLMProvider):
             LLMModelError: If the model is not available.
             LLMTimeoutError: If the request times out.
         """
-        # Keep ctx_size at 2048 so models stay 100% inside 6GB VRAM for instant responses
-        ctx_size = 2048
         payload: dict = {
             "model": self._model,
             "messages": [msg.to_dict() for msg in messages],
@@ -347,8 +351,8 @@ class OllamaProvider(LLMProvider):
             "keep_alive": "30m",
             "options": {
                 "temperature": temperature,
-                "num_ctx": ctx_size,
-                "num_predict": 220,
+                "num_ctx": self._num_ctx,
+                "num_predict": 400,
                 "repeat_penalty": 1.1,
                 "top_p": 0.9,
             },
@@ -465,7 +469,7 @@ class OllamaProvider(LLMProvider):
             # Ollama model names can include tags: "qwen2.5:3b"
             # We check both exact match and prefix match
             model_available = any(
-                name == self._model or name.startswith(self._model.split(":")[0])
+                name in (self._model, f"{self._model}:latest")
                 for name in available_model_names
             )
 

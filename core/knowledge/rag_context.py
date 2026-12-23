@@ -17,8 +17,8 @@ logger = get_logger(__name__)
 _DOC_CUE_RE = re.compile(
     r"\b("
     r"pdf|document|doc|docs|uploaded|upload|attachment|file|resume|cv|image|screenshot|"
-    r"aadhar|aadhaar|pan|passport|license|licence|marksheet|certificate|"
-    r"extracted|ocr|rohan|card"
+    r"aadhar|aadhaar|pan card|passport|license|licence|marksheet|certificate|"
+    r"extracted|ocr"
     r")\b"
     r"|(?:read|check|extract|summarize|scan)\s+(?:my|the|this)\s+(?:pdf|doc|document|file|image|card|resume)",
     re.IGNORECASE,
@@ -26,13 +26,12 @@ _DOC_CUE_RE = re.compile(
 
 _EXPERT_CUE_RE = re.compile(
     r"\b("
-    r"pdf|document|doc|uploaded|attachment|file|resume|cv|image|screenshot|diagram|"
-    r"aadhar|aadhaar|pan|passport|card|extract|read|name|dob|birth|mobile|address|number|details|"
+    r"pdf|document|doc|uploaded|attachment|resume|cv|screenshot|diagram|"
+    r"aadhar|aadhaar|pan card|passport|marksheet|certificate|"
     r"interview|prepare|prep|quiz me|mock interview|explain|how does|why does|"
-    r"what is|difference between|compare|architecture|system design|summarize|summary|"
+    r"difference between|compare|architecture|system design|summarize|summary|"
     r"roadmap|algorithm|hybrid search|pgvector|vector|embedding|rag|rrf|llm|"
-    r"fastapi|python|docker|kubernetes|postgres|postgresql|sql|react|typescript|"
-    r"search|quick search|web search|look up"
+    r"fastapi|python|docker|kubernetes|postgres|postgresql|sql|react|typescript"
     r")\b",
     re.IGNORECASE,
 )
@@ -43,9 +42,14 @@ _INTERVIEW_CUE_RE = re.compile(
 )
 
 _WEB_SEARCH_CUE_RE = re.compile(
-    r"\b(search online|web search|quick search|look up online|search the web|search for|latest news|latest version)\b",
+    r"\b(search online|web search|quick search|look up online|search the web|search for(?!.*(?:\bfiles?\b|\bfolder\b|\.\w{1,4}\b))|latest news|latest version)\b",
     re.IGNORECASE,
 )
+
+
+def is_web_search_query(message: str) -> bool:
+    """True when the user asks for information from the web."""
+    return bool(_WEB_SEARCH_CUE_RE.search(message or ""))
 
 
 def detect_expert_mode(

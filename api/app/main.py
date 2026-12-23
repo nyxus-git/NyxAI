@@ -164,6 +164,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         base_url=settings.ollama_base_url,
         model=settings.ollama_model,
         timeout=settings.ollama_timeout,
+        num_ctx=settings.ollama_num_ctx,
     )
 
     # Step 4: Perform initial health check (non-blocking — warn but don't crash)
@@ -294,7 +295,8 @@ def create_app() -> FastAPI:
 
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        # Local UI only: a wildcard would let any website call /agent/confirm and run tools.
+        allow_origin_regex=r"^(https?://(localhost|127\.0\.0\.1)(:\d+)?|tauri://localhost)$",
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],

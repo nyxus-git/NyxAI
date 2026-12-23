@@ -282,6 +282,7 @@ async def deep_search(query: str) -> ToolResult:
     abstract = ""
     heading = clean_q
     source_url = ""
+    lookup_error = ""
 
     try:
         headers = {
@@ -310,8 +311,15 @@ async def deep_search(query: str) -> ToolResult:
                                 "snippet": item.get("Text", ""),
                                 "url": item.get("FirstURL", ""),
                             })
-            except Exception:
-                pass
+                else:
+                    lookup_error = f"Search service returned HTTP {resp.status_code}."
+            except Exception as e:
+                lookup_error = str(e)
+
+            # Use the top related topic when there is no direct abstract
+            if not abstract and results:
+                abstract = results[0]["snippet"]
+                source_url = results[0]["url"]
 
             # 2. Headless HTML Search fallback when Instant API has no abstract
             if not abstract or len(results) < 3:
@@ -339,6 +347,9 @@ async def deep_search(query: str) -> ToolResult:
                                 })
                 except Exception:
                     pass
+
+        if lookup_error and not abstract and not results:
+            return ToolResult(tool_name="deep_search", success=False, error=lookup_error)
 
         parts: list[str] = []
         if abstract:

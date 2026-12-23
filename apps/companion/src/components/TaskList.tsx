@@ -49,7 +49,7 @@ export const TaskList: React.FC<TaskListProps> = ({ tasks, mode = 'agent' }) => 
 
   return (
     <ul className="space-y-2 p-3" aria-label="Task updates">
-      {tasks.map((task) => {
+      {[...tasks].reverse().map((task) => {
         const meta = STATUS_META[task.status];
         const Icon = meta.Icon;
         return (

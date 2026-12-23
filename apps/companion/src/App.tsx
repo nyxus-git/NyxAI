@@ -14,7 +14,6 @@ export function App() {
     sendTextMessage,
     decideApproval,
     interrupt,
-    setActiveTab,
     toggleMuted,
     toggleCaptions,
     setMode,
@@ -88,14 +87,10 @@ export function App() {
       />
 
       <UpdatesPanel
-        activeTab={state.activeTab}
         tasks={state.tasks}
-        terminalLines={state.terminalLines}
-        browserFeed={state.browserFeed}
         mode={state.mode}
         openMobile={updatesOpenMobile}
-        onSelectTab={setActiveTab}
-        onClearUpdates={(tab) => clearUpdates(tab)}
+        onClearTasks={clearUpdates}
       />
     </main>
   );

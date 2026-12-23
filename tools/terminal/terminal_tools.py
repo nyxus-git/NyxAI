@@ -136,7 +136,8 @@ async def execute_terminal_command(
         success = (returncode == 0)
 
         output_summary = truncated_stdout if truncated_stdout else stderr
-        display = f"$ {clean_cmd}\n{output_summary}" if output_summary else f"$ {clean_cmd}\n(No output, exited with code {returncode})"
+        body = output_summary or f"(No output, exited with code {returncode})"
+        display = f"```\n$ {clean_cmd}\n{body}\n```"
 
         logger.info(
             "terminal_command_completed",

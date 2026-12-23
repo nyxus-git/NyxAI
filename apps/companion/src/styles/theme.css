@@ -14,10 +14,6 @@
   --nyx-surface: #ffffff;
   --nyx-surface-warm: #f5efe9;
   --nyx-border: #e7dfd6;
-  --nyx-terminal-bg: #292524;
-  --nyx-terminal-header: #1c1917;
-  --nyx-terminal-text: #f5f5f4;
-  --nyx-terminal-err: #fda4af;
   --nyx-radius: 16px;
   --nyx-shadow: 0 4px 20px rgba(28, 25, 23, 0.05);
 }
@@ -115,13 +111,6 @@ select:focus-visible {
   transition: opacity 150ms ease;
   user-select: none;
   pointer-events: none;
-}
-
-.nyx-terminal-surface {
-  background-color: var(--nyx-terminal-bg);
-  color: var(--nyx-terminal-text);
-  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
-    monospace;
 }
 
 .nyx-updates-mobile-toggle {

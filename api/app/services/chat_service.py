@@ -25,11 +25,13 @@ from __future__ import annotations
 import uuid
 from typing import TYPE_CHECKING, Any
 
+from core.agent.agent import _trim_history
 from core.agent.schemas import AgentMode
 from core.brain.llm import LLMProvider, Message, MessageRole
-from core.brain.prompts import get_system_prompt
+from core.brain.prompts import current_time_context, get_system_prompt
 from core.logging import get_logger
 from core.memory import MemoryService
+from core.memory.commands import handle_memory_command
 
 if TYPE_CHECKING:
     from core.agent.agent import NyxAgent
@@ -120,8 +122,16 @@ class ChatService:
             mode=mode.value,
         )
 
+        # ── Instant paths: no LLM call, answers come straight from stored/live data
+        instant = await self._handle_instant(message, mode)
+        if instant is not None:
+            response_text, tool_used, tool_result = instant
+            await self._memory.short_term.save_message(conv_key, MessageRole.USER, message)
+            await self._memory.short_term.save_message(conv_key, MessageRole.ASSISTANT, response_text)
+            return response_text, conversation_id, tool_used, tool_result
+
         # ── Route to the correct handler
-        has_doc_evidence = "<evidence>" in (expert_context or "")
+        has_doc_evidence = any(tag in (expert_context or "") for tag in ("<evidence>", "<web_search>"))
         if mode == AgentMode.AGENT and self._agent is not None and not has_doc_evidence:
             response_text, tool_used, tool_result = await self._handle_agent(
                 message=message,
@@ -145,6 +155,23 @@ class ChatService:
             )
 
         return response_text, conversation_id, tool_used, tool_result
+
+    async def _handle_instant(
+        self, message: str, mode: AgentMode
+    ) -> tuple[str, str | None, dict | None] | None:
+        """Memory commands and live-data lookups that must not be left to the model."""
+        from core.agent.supervisor import NyxSupervisor
+
+        reply = await handle_memory_command(message, self._memory)
+        if reply is not None:
+            return reply, None, None
+
+        # Agent mode reaches the supervisor anyway; companion mode only gets read-only answers
+        if mode == AgentMode.COMPANION and isinstance(self._agent, NyxSupervisor):
+            res = await self._agent.try_instant(message, read_only=True)
+            if res is not None:
+                return res.content, res.tool_used, res.tool_result
+        return None
 
     async def _build_system_message(
         self,
@@ -173,6 +200,8 @@ class ChatService:
             sections.append(memory_context)
         if extra_context:
             sections.append(extra_context)
+        # Last, so the unchanged part of the prompt stays cached between turns
+        sections.append(current_time_context())
 
         return Message(role=MessageRole.SYSTEM, content="\n\n".join(sections))
 
@@ -188,7 +217,7 @@ class ChatService:
         Handle a companion or ChatGPT Expert/RAG request — structured deep answers or casual chat.
         """
         # Retrieve persistent history from SQLite (keep recent 8 messages for fast, accurate context)
-        history = (await self._memory.short_term.get_history(conv_key))[-8:]
+        history = _trim_history((await self._memory.short_term.get_history(conv_key))[-8:])
 
         # Build memory-aware + RAG-aware system message
         system_message = await self._build_system_message(
@@ -273,6 +302,7 @@ class ChatService:
             conversation_id=conv_key,
             auto_approve=auto_approve,
             voice_mode=voice_mode,
+            memory_context=await self._memory.build_system_prompt_context(query=message),
         )
 
         # Persist both messages

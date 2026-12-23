@@ -384,26 +384,6 @@ export function reduceCharacterMachine(
           );
         }
 
-        case 'terminal.line': {
-          return finalizeSnapshot(
-            {
-              ...prev,
-              working: true,
-            },
-            now
-          );
-        }
-
-        case 'browser.update': {
-          return finalizeSnapshot(
-            {
-              ...prev,
-              working: true,
-            },
-            now
-          );
-        }
-
         case 'approval.request': {
           return finalizeSnapshot(
             {

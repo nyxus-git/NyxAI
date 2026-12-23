@@ -54,8 +54,6 @@ export type UiEvent =
       title: string;
       status: 'queued' | 'running' | 'success' | 'failed';
     }
-  | { type: 'terminal.line'; stream: 'stdout' | 'stderr'; text: string }
-  | { type: 'browser.update'; action: string; title: string; url?: string }
   | {
       type: 'approval.request';
       id: string;
@@ -82,30 +80,15 @@ export interface TaskEntry {
   updatedAt: string;
 }
 
-export interface TerminalLineEntry {
-  id: string;
-  stream: 'stdout' | 'stderr';
-  text: string;
-  timestamp: string;
-}
-
-export interface BrowserEntry {
-  id: string;
-  action: string;
-  title: string;
-  url?: string;
-  timestamp: string;
-}
-
 export interface PendingApproval {
+  /** Message the card is shown under, so it keeps its place in the conversation. */
+  afterMessageId?: string;
   id: string;
   summary: string;
   toolName?: string;
   arguments?: Record<string, unknown>;
   status: 'pending' | 'approved' | 'rejected' | 'submitting';
 }
-
-export type UpdatesTab = 'tasks' | 'terminal' | 'browser';
 
 export interface CharacterRendererProps {
   state: CharacterState;

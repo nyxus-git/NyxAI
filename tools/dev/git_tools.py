@@ -185,16 +185,24 @@ def git_status(repo_path: str | None = None) -> ToolResult:
         }
 
         # Format display text
+        deleted = {line[3:].strip() for line in lines[1:] if "D" in line[:2]}
+
+        def listing(title: str, files: list[str]) -> str:
+            rows = [f"  - {f}{' (deleted)' if f in deleted else ''}" for f in files[:20]]
+            if len(files) > 20:
+                rows.append(f"  …and {len(files) - 20} more")
+            return f"**{title} ({len(files)}):**\n" + "\n".join(rows)
+
         parts: list[str] = [f"🌿 Branch: **{branch_name}**"]
         if data["is_clean"]:
             parts.append("Working tree is completely clean.")
         else:
             if staged:
-                parts.append(f"**Staged ({len(staged)}):**\n" + "\n".join(f"  + {f}" for f in staged[:10]))
+                parts.append(listing("Staged", staged))
             if unstaged:
-                parts.append(f"**Modified/Unstaged ({len(unstaged)}):**\n" + "\n".join(f"  * {f}" for f in unstaged[:10]))
+                parts.append(listing("Not staged", unstaged))
             if untracked:
-                parts.append(f"**Untracked ({len(untracked)}):**\n" + "\n".join(f"  ? {f}" for f in untracked[:10]))
+                parts.append(listing("Untracked", untracked))
 
         return ToolResult(
             tool_name="git_status",

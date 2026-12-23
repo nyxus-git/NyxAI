@@ -34,12 +34,9 @@ describe('eventAdapter & store', () => {
     });
 
     expect(doneEvents.some((e) => e.type === 'chat.token' && e.final)).toBe(true);
-    expect(
-      doneEvents.filter((e) => e.type === 'terminal.line').map((e) => e.text)
-    ).toEqual(['$ git status', 'On branch main', 'nothing to commit']);
-    expect(doneEvents.some((e) => e.type === 'task.update' && e.status === 'success')).toBe(
-      true
-    );
+    expect(doneEvents.filter((e) => e.type === 'task.update')).toMatchObject([
+      { title: 'execute terminal command: git status', status: 'success' },
+    ]);
   });
 
   it('maps pending_confirmation tool results into approval.request', () => {
@@ -58,7 +55,7 @@ describe('eventAdapter & store', () => {
     expect(req).toBeDefined();
     if (req && req.type === 'approval.request') {
       expect(req.toolName).toBe('open_application');
-      expect(req.summary).toBe('Open Firefox?');
+      expect(req.summary).toBe('Run open_application(app=firefox)?');
     }
   });
 
@@ -103,20 +100,6 @@ describe('eventAdapter & store', () => {
     expect(store.tasks).toHaveLength(1);
   });
 
-  it('caps terminal lines in store at 2000 lines', () => {
-    let store = createInitialStoreState(1000);
-    for (let i = 0; i < 2050; i++) {
-      store = reduceStore(store, {
-        type: 'ui.event',
-        event: { type: 'terminal.line', stream: 'stdout', text: `line-${i}` },
-        now: 1000 + i,
-      });
-    }
-    expect(store.terminalLines.length).toBe(2000);
-    expect(store.terminalLines[0].text).toBe('line-50');
-    expect(store.terminalLines[1999].text).toBe('line-2049');
-  });
-
   it('parses confirmation arguments from response text fallback when omitted', () => {
     const events = adaptBackendPayload({
       type: 'response',
@@ -133,62 +116,44 @@ describe('eventAdapter & store', () => {
     }
   });
 
-  it('maps web_search, deep_search, read_webpage, and git tools into Browser & Terminal feeds', () => {
-    const searchEvents = adaptBackendPayload({
-      type: 'response',
-      text: 'Opened search',
-      tool_used: 'web_search',
-      tool_result: {
-        query: 'antinatalism philosophy',
-        search_url: 'https://duckduckgo.com/?q=antinatalism+philosophy',
-        opened: true,
-      },
-    });
-    expect(searchEvents.filter((e) => e.type === 'browser.update')).toEqual([
-      {
-        type: 'browser.update',
-        action: 'web_search',
-        title: 'antinatalism philosophy',
-        url: 'https://duckduckgo.com/?q=antinatalism+philosophy',
-      },
-    ]);
-
-    const deepEvents = adaptBackendPayload({
+  it('keeps search and git results as one task row, with output left in the reply', () => {
+    const events = adaptBackendPayload({
       type: 'response',
       text: 'Found results',
       tool_used: 'deep_search',
-      tool_result: {
-        query: 'nyxai',
-        heading: 'NyxAI Overview',
-        source_url: 'https://example.com/overview',
-        results: [
-          { title: 'Result One', url: 'https://example.com/1' },
-          { title: 'Result Two', url: 'https://example.com/2' },
-        ],
-      },
+      tool_result: { query: 'nyxai', results: [{ url: 'https://example.com/1' }] },
     });
-    const browserUpdates = deepEvents.filter((e) => e.type === 'browser.update');
-    expect(browserUpdates).toHaveLength(3);
-    if (browserUpdates[1].type === 'browser.update') {
-      expect(browserUpdates[1].url).toBe('https://example.com/1');
-    }
-
-    const gitEvents = adaptBackendPayload({
-      type: 'done',
-      response: 'Working tree status',
-      tool_used: 'git_status',
-      tool_result: {
-        display_text: 'On branch main\nM README.md',
-      },
-    });
-    expect(gitEvents.filter((e) => e.type === 'terminal.line').map((e) => e.text)).toEqual([
-      '$ git status',
-      'On branch main',
-      'M README.md',
-    ]);
+    expect(events.map((e) => e.type)).toEqual(['chat.token', 'task.update']);
+    expect(events[1]).toMatchObject({ title: 'deep search: nyxai', status: 'success' });
   });
 
-  describe('persistent updates history', () => {
+  it('keeps an approval card under the message that asked for it', () => {
+    let store = createInitialStoreState(1000);
+    for (const event of adaptBackendPayload({
+      type: 'response',
+      text: 'I need your confirmation.',
+      tool_used: 'open_application',
+      tool_result: { status: 'pending_confirmation', arguments: { application: 'firefox' } },
+    })) {
+      store = reduceStore(store, { type: 'ui.event', event });
+    }
+    expect(store.approvals[0].afterMessageId).toBe(store.messages[0].id);
+  });
+
+  it('stops the typing cursor on an aborted reply when a new turn starts', () => {
+    let store = createInitialStoreState(1000);
+    store = reduceStore(store, {
+      type: 'ui.event',
+      event: { type: 'chat.token', text: 'Half a', final: false },
+    });
+    store = reduceStore(store, {
+      type: 'ui.event',
+      event: { type: 'chat.user', text: 'next', source: 'text' },
+    });
+    expect(store.messages[0].streaming).toBe(false);
+  });
+
+  describe('persistent task history', () => {
     const memStore: Record<string, string> = {};
     const origLocalStorage = (globalThis as { localStorage?: unknown }).localStorage;
 
@@ -219,38 +184,17 @@ describe('eventAdapter & store', () => {
       }
     });
 
-    it('persists tasks, terminal lines, and browser history across reloads and clears per tab', () => {
-      let store = createInitialStoreState(1000);
-      store = reduceStore(store, {
+    it('persists tasks across reloads and clears them', () => {
+      reduceStore(createInitialStoreState(1000), {
         type: 'ui.event',
-        event: { type: 'terminal.line', stream: 'stdout', text: '$ ls' },
-        now: 1001,
+        event: { type: 'task.update', id: 't1', title: 'Open Firefox', status: 'success' },
       });
-      store = reduceStore(store, {
-        type: 'ui.event',
-        event: {
-          type: 'browser.update',
-          action: 'web_search',
-          title: 'Python 3.14',
-          url: 'https://python.org',
-        },
-        now: 1002,
-      });
-
       expect(memStore[UPDATES_STORAGE_KEY]).toBeTruthy();
 
       const reloaded = createInitialStoreState(2000);
-      expect(reloaded.terminalLines.map((l) => l.text)).toEqual(['$ ls']);
-      expect(reloaded.browserFeed.map((b) => b.url)).toEqual(['https://python.org']);
-
-      const clearedTerm = reduceStore(reloaded, { type: 'updates.clear', scope: 'terminal' });
-      expect(clearedTerm.terminalLines).toHaveLength(0);
-      expect(clearedTerm.browserFeed).toHaveLength(1);
-
-      const reloadedAfterClear = createInitialStoreState(3000);
-      expect(reloadedAfterClear.terminalLines).toHaveLength(0);
-      expect(reloadedAfterClear.browserFeed).toHaveLength(1);
+      expect(reloaded.tasks.map((t) => t.title)).toEqual(['Open Firefox']);
+      expect(reduceStore(reloaded, { type: 'updates.clear' }).tasks).toHaveLength(0);
+      expect(createInitialStoreState(3000).tasks).toHaveLength(0);
     });
   });
 });
-

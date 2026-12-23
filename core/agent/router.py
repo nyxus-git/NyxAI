@@ -69,7 +69,7 @@ _FILE_PATTERNS: list[re.Pattern] = [
     re.compile(r"\b(list directory|list files|ls|show files in|what's in directory|folder contents)\b", re.IGNORECASE),
     re.compile(r"\b(search files|find file|locate file|where is file)\b", re.IGNORECASE),
     re.compile(r"\b(copy file|move file|rename file|delete file|remove file)\b", re.IGNORECASE),
-    re.compile(r"(/[a-zA-Z0-9_\-\.]+)+", re.IGNORECASE),
+    re.compile(r"(?<!\S)~?(/[a-zA-Z0-9_\-\.]+)+", re.IGNORECASE),
     re.compile(r"\b[a-zA-Z0-9_\-]+\.(txt|md|py|json|log|sh|csv|yaml|yml|html|css|js|ts)\b", re.IGNORECASE),
 ]
 
@@ -233,7 +233,7 @@ class DomainClassifier:
         # If a recent plan is being executed in history, keep planning & relevant tools alive
         if history and len(history) > 0:
             last_msg = history[-1].content
-            if "plan" in last_msg.lower():
+            if re.search(r"\bplan\b", last_msg, re.IGNORECASE):
                 domains.add("planning")
 
         # Fallback heuristic: only expose read-only system/task inspection tools when

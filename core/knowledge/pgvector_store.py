@@ -455,12 +455,16 @@ class PgVectorStore:
                     )
                     fts_rows = await cur.fetchall()
 
+            # A zero vector means embedding failed; its similarity is NaN, so rely on text search
+            if not any(query_vec):
+                vec_rows = []
+
             fused: dict[int, dict[str, Any]] = {}
             for rank, row in enumerate(vec_rows, start=1):
                 vec_sim = float(row.get("vec_sim") or 0.0)
                 # Guard unscoped vector retrieval: dense cosine baseline for unrelated topics
                 # hovers around ~0.32-0.41; require >= 0.42 unless scoped to document_ids.
-                if not document_ids and vec_sim < 0.42:
+                if not document_ids and not vec_sim >= 0.42:
                     continue
                 cid = row["id"]
                 entry = fused.setdefault(cid, {"row": row, "rrf": 0.0, "vec_sim": vec_sim})

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { adaptBackendPayload, adaptToolResultEvents } from '../state/eventAdapter';
 import { createInitialStoreState, reduceStore } from '../state/store';
-import { CharacterState, PendingApproval, UiEvent, UpdatesTab } from '../types/events';
+import { CharacterState, PendingApproval, UiEvent } from '../types/events';
 import { useAudioQueue } from './useAudioQueue';
 import { useLipSync } from './useLipSync';
 import { useMic } from './useMic';
@@ -423,9 +423,9 @@ export function useEventSocket() {
       chatAbortRef.current = abortCtrl;
 
       try {
-        // Use /chat in Agent mode or when Sound is On (!muted) so full NyxAgent tools,
-        // memory context, and TTS + visemes run; stream tokens directly in muted Companion mode.
-        if (stateRef.current.muted && stateRef.current.mode === 'companion') {
+        // Muted: stream tokens as they arrive (the endpoint runs tools too).
+        // Sound on: /chat, which returns the reply together with TTS audio + visemes.
+        if (stateRef.current.muted) {
           const res = await fetch(`${API_BASE}/chat/stream`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -435,6 +435,7 @@ export function useEventSocket() {
               mode: stateRef.current.mode,
               conversation_id: stateRef.current.conversationId,
               tts: false,
+              voice_mode: voiceSessionRef.current,
               auto_approve: false,
             }),
           });
@@ -487,7 +488,8 @@ export function useEventSocket() {
         });
         if (!res.ok) {
           const errBody = await res.json().catch(() => ({}));
-          throw new Error(errBody?.detail?.message ?? errBody?.detail ?? `HTTP ${res.status}`);
+          const detail = errBody?.detail?.message ?? errBody?.detail;
+          throw new Error(typeof detail === 'string' ? detail : `Request failed (HTTP ${res.status})`);
         }
         const data = (await res.json()) as Record<string, unknown>;
         dispatchUiEvents(
@@ -622,10 +624,6 @@ export function useEventSocket() {
     [dispatchUiEvents, scheduleNextVoiceTurn]
   );
 
-  const setActiveTab = useCallback((tab: UpdatesTab) => {
-    dispatch({ type: 'tab.set', tab });
-  }, []);
-
   const toggleMuted = useCallback(() => {
     dispatch({ type: 'muted.toggle' });
   }, []);
@@ -642,8 +640,8 @@ export function useEventSocket() {
     dispatch({ type: 'error.clear' });
   }, []);
 
-  const clearUpdates = useCallback((scope: UpdatesTab | 'all' = 'all') => {
-    dispatch({ type: 'updates.clear', scope });
+  const clearUpdates = useCallback(() => {
+    dispatch({ type: 'updates.clear' });
   }, []);
 
   const setDevStateOverride = useCallback((override: CharacterState | null) => {
@@ -661,7 +659,6 @@ export function useEventSocket() {
     sendTextMessage,
     decideApproval,
     interrupt,
-    setActiveTab,
     toggleMuted,
     toggleCaptions,
     setMode,

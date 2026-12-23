@@ -38,7 +38,7 @@ from core.agent.router import DomainClassifier
 from core.agent.schemas import AgentResponse, ToolCall, ToolResult
 from core.agent.tool_registry import ToolNotFoundError, ToolPermissionError, ToolRegistry, ToolValidationError
 from core.brain.llm import LLMProvider, Message, MessageRole
-from core.brain.prompts import get_system_prompt
+from core.brain.prompts import current_time_context, get_system_prompt
 from core.logging import get_logger
 
 logger = get_logger(__name__)
@@ -46,6 +46,28 @@ logger = get_logger(__name__)
 # Maximum number of tool call iterations per agent turn.
 # Prevents infinite loops if the LLM keeps calling tools without converging.
 MAX_ITERATIONS = 4
+
+# Read-only / bookkeeping tools whose display_text is already the answer.
+# Returning it directly skips a second LLM call (faster, and nothing gets reworded wrongly).
+DIRECT_REPLY_TOOLS = frozenset({
+    "get_battery_status", "get_cpu_usage", "get_ram_usage", "get_gpu_status",
+    "get_current_time", "get_current_track", "list_tasks", "add_task",
+    "complete_task", "set_reminder", "git_status", "git_diff", "git_log",
+})
+
+# Requests for the state of this machine or the user's data: only a tool can answer these
+_LIVE_DATA_RE = re.compile(
+    r"\b(my|this (?:pc|laptop|computer|system|machine)|right now|currently)\b.*"
+    r"\b(ram|cpu|gpu|battery|disk|processes|tasks|reminders|files|folder|directory|screen|emails?)\b"
+    r"|\b(ram|cpu|gpu|battery|disk)\b.*\b(my|right now|currently|temperature|usage)\b"
+    r"|\b(list|show)\b.*\b(files|tasks|folder|directory)\b",
+    re.IGNORECASE,
+)
+
+NO_TOOLS_NOTE = (
+    "\n\nNo tool was run for this message, so you have not performed any action and have no live data. "
+    "If the user wants an action, ask them to state it plainly."
+)
 
 
 def _extract_inline_tool_call(text: str) -> ToolCall | None:
@@ -137,6 +159,7 @@ class NyxAgent:
         conversation_id: str | None = None,
         auto_approve: bool = False,
         voice_mode: bool = False,
+        memory_context: str = "",
     ) -> AgentResponse:
         """
         Process a user message with full tool-calling capability.
@@ -163,7 +186,7 @@ class NyxAgent:
         )
 
         # Build initial message list (compact prompt in voice mode for lower latency)
-        system_content = get_system_prompt(compact=voice_mode) + AGENT_SYSTEM_PROMPT_SUFFIX
+        system_content = get_system_prompt(compact=voice_mode, tools=True)
         if voice_mode:
             system_content += "\n\n## Voice Mode Speed Rule\nReply concisely in 1-2 short, natural spoken sentences unless detailed explanation is requested."
 
@@ -190,12 +213,6 @@ class NyxAgent:
             except Exception as e:
                 logger.error("agent_fetch_plan_failed", error=str(e))
                 
-        system_message = Message(role=MessageRole.SYSTEM, content=system_content)
-        user_message = Message(role=MessageRole.USER, content=message)
-
-        # Working message list — grows with each tool call iteration
-        messages: list[Message] = [system_message] + history + [user_message]
-
         # Domain classification for dynamic prompt & tool pruning
         detected_domains = self._router.classify(message, history=history)
         if detected_domains:
@@ -213,6 +230,17 @@ class NyxAgent:
             pruned_tool_count=len(initial_tools),
             total_tool_count=len(self._tools_for_ollama),
         )
+
+        system_content += AGENT_SYSTEM_PROMPT_SUFFIX if initial_tools else NO_TOOLS_NOTE
+        if memory_context:
+            system_content += f"\n\n{memory_context}"
+        system_content += f"\n\n{current_time_context()}"
+
+        system_message = Message(role=MessageRole.SYSTEM, content=system_content)
+        user_message = Message(role=MessageRole.USER, content=message)
+
+        # Working message list — grows with each tool call iteration
+        messages: list[Message] = [system_message] + history + [user_message]
 
         tool_used: str | None = None
         tool_result_data: dict | None = None
@@ -266,6 +294,27 @@ class NyxAgent:
                             tool_result=tool_result_data,
                             iterations=iterations,
                         )
+
+            if (
+                not llm_response.has_tool_calls
+                and tool_used is None
+                and active_tools
+                and _LIVE_DATA_RE.search(message)
+                and not re.match(r"\s*(explain|how (?:do|does|can|to)|why)\b", message, re.IGNORECASE)
+            ):
+                if iterations == 1:
+                    logger.warning("agent_skipped_tool_retrying", conversation_prefix=conv_id)
+                    # Retry without history: earlier chat is what usually pulls the model off tool use
+                    messages = [system_message, user_message, Message(
+                        role=MessageRole.SYSTEM,
+                        content="Call the matching tool now. Do not answer from memory.",
+                    )]
+                    continue
+                return AgentResponse(
+                    content="I couldn't get that from your system, and I won't guess. Try rephrasing it.",
+                    model=llm_response.model,
+                    iterations=iterations,
+                )
 
             if not llm_response.has_tool_calls:
                 # Guard against small-model refusal ONLY when user explicitly asked to launch an app
@@ -350,6 +399,21 @@ class NyxAgent:
             )
             messages.append(tool_result_message)
 
+            if (
+                tool_result.success
+                and tool_result.display_text
+                and tool_call.name in DIRECT_REPLY_TOOLS
+                and len(llm_response.tool_calls) == 1
+                and not re.search(r"\b(and|then|also)\b", message, re.IGNORECASE)
+            ):
+                return AgentResponse(
+                    content=tool_result.display_text,
+                    model=llm_response.model,
+                    tool_used=tool_used,
+                    tool_result=tool_result_data,
+                    iterations=iterations,
+                )
+
             # If tool failed, ask LLM to inform user gracefully
             if not tool_result.success:
                 logger.warning(
@@ -407,7 +471,7 @@ class NyxAgent:
                     content=(
                         f"I'd like to {tool_call.name.replace('_', ' ')} for you "
                         f"({', '.join(f'{k}={v}' for k, v in tool_call.arguments.items())}), "
-                        f"but I need your confirmation first. Click Allow to run it."
+                        f"but I need your confirmation first. Click Approve to run it."
                     ),
                     model=llm_response.model,
                     tool_used=tool_call.name,
@@ -508,7 +572,7 @@ class NyxAgent:
             )
 
 
-def _trim_history(history: list[Message], max_chars: int = 12000) -> list[Message]:
+def _trim_history(history: list[Message], max_chars: int = 6000) -> list[Message]:
     """
     Keep the most recent conversation messages within a character budget.
 

@@ -223,13 +223,13 @@ class TestAgentDynamicPruningAndRecovery:
         agent = NyxAgent(llm_provider=mock_llm, tool_registry=registry, max_iterations=3)
         response = await agent.run("What is my battery level?")
 
-        assert len(captured_tools) == 1
+        assert len(captured_tools) == 2  # one retry: a live reading needs a tool
         tools_sent = [t["function"]["name"] for t in captured_tools[0]]
         assert "get_battery_status" in tools_sent
         # Application and file tools should be pruned away!
         assert "open_application" not in tools_sent
         assert "read_file" not in tools_sent
-        assert response.content == "Your battery is at 80%."
+        assert "80%" not in response.content  # never pass on an invented reading
 
     @pytest.mark.asyncio
     async def test_agent_normalizes_and_recovers_aliased_tool(self) -> None:
@@ -258,8 +258,9 @@ class TestAgentDynamicPruningAndRecovery:
         response = await agent.run("Check battery")
 
         assert response.tool_used == "get_battery_status"
-        assert response.content == "Battery is 95% charged."
-        assert response.iterations == 2
+        # Read-only tools reply with the real reading, without a second LLM call
+        assert "Battery" in response.content
+        assert response.iterations == 1
 
     @pytest.mark.asyncio
     async def test_agent_unknown_tool_gives_close_match_suggestion(self) -> None:

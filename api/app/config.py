@@ -66,6 +66,11 @@ class Settings(BaseSettings):
         description="Ollama HTTP request timeout in seconds",
     )
 
+    ollama_num_ctx: int = Field(
+        default=4096,
+        description="Context window used for every LLM request (one value avoids model reloads).",
+    )
+
     # Conversation
     max_conversation_tokens: int = Field(
         default=4096,

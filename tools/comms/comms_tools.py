@@ -385,7 +385,7 @@ async def activate_all_tasks() -> ToolResult:
     task_str = f"{task_count} pending task(s)" if task_count > 0 else "no pending tasks"
 
     briefing_lines = [
-        f"JARVIS Routine Activated: System status nominal — Battery at {bat_pct}%, CPU load at {cpu_pct}%, RAM usage at {ram_pct}%. You have {task_str}."
+        f"JARVIS Routine Activated: Battery at {bat_pct}%, CPU load at {cpu_pct}%, RAM usage at {ram_pct}%. You have {task_str}."
     ]
     if gpu.success and gpu_data and "name" in gpu_data:
         gpu_name = gpu_data.get("name")

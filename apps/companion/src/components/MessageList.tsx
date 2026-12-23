@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { ChatMessage, PendingApproval } from '../types/events';
 import { ApprovalCard } from './ApprovalCard';
+import { MessageText } from './MessageText';
 
 interface MessageListProps {
   messages: ChatMessage[];
@@ -22,12 +23,18 @@ export const MessageList: React.FC<MessageListProps> = ({
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    if (messages.length === 0 && approvals.length === 0) return;
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [messages, approvals]);
 
+  const messageIds = new Set(messages.map((m) => m.id));
+  const renderApproval = (approval: PendingApproval) => (
+    <ApprovalCard key={approval.id} approval={approval} onDecide={onDecideApproval} />
+  );
+
   return (
     <div
-      className="flex-1 overflow-y-auto px-4 py-4 space-y-3"
+      className="min-h-0 flex-1 overflow-y-auto px-4 py-4 space-y-3"
       role="log"
       aria-label="Conversation messages"
     >
@@ -40,8 +47,7 @@ export const MessageList: React.FC<MessageListProps> = ({
             Say hi or ask Nyx to help with a task
           </h2>
           <p className="mt-1 max-w-sm text-xs leading-relaxed text-[#57534E]">
-            Supports English, Hindi, Marathi, and Hinglish. Type below or press Mic to
-            talk.
+            Type below or press Voice to talk. Say &ldquo;remember that&hellip;&rdquo; and I&apos;ll keep it in mind.
           </p>
         </div>
       ) : (
@@ -55,8 +61,8 @@ export const MessageList: React.FC<MessageListProps> = ({
               speakingMessageId === msg.id;
 
             return (
+              <React.Fragment key={msg.id}>
               <div
-                key={msg.id}
                 className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
               >
                 <div
@@ -73,7 +79,7 @@ export const MessageList: React.FC<MessageListProps> = ({
                       Speaking Caption
                     </span>
                   )}
-                  <div>{msg.text}</div>
+                  <div><MessageText text={msg.text} /></div>
                   {msg.streaming && (
                     <span
                       className="ml-1 inline-block h-3 w-1.5 animate-pulse rounded-xs bg-[#FB7185] align-middle"
@@ -85,16 +91,14 @@ export const MessageList: React.FC<MessageListProps> = ({
                   {isUser ? 'You' : 'Nyx'} · {msg.timestamp}
                 </span>
               </div>
+              {approvals.filter((a) => a.afterMessageId === msg.id).map(renderApproval)}
+              </React.Fragment>
             );
           })}
 
-          {approvals.map((approval) => (
-            <ApprovalCard
-              key={approval.id}
-              approval={approval}
-              onDecide={onDecideApproval}
-            />
-          ))}
+          {approvals
+            .filter((a) => !a.afterMessageId || !messageIds.has(a.afterMessageId))
+            .map(renderApproval)}
         </>
       )}
       <div ref={bottomRef} />
